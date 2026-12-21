@@ -1,0 +1,6 @@
+{
+  "name": "TargetQur'an - Tracker Hafalan & Ibadah Muslim",
+  "description": "Aplikasi Muslim all-in-one: Tracker Hafalan Al-Qur'an, Doa Harian & Bacaan Sholat, Ensiklopedia Hadits 9 Imam, Asmaul Husna, Jadwal Sholat, Kalender Hijriyah, Tasbih Digital, dan Kompas Kiblat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
