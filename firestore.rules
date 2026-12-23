@@ -1,0 +1,244 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidRoomCode(id) {
+      return id is string && id.size() >= 4 && id.size() <= 10 && id.matches('^[A-Z0-9]+$');
+    }
+    function isValidUsernameLower(u) {
+      return u is string && u.size() >= 3 && u.size() <= 16 && u.matches('^[a-z0-9_]+$');
+    }
+    function isValidUsername(u) {
+      return u is string && u.size() >= 3 && u.size() <= 16 && u.matches('^[a-zA-Z0-9_]+$');
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserPublic(data, uid) {
+      return data.keys().hasAll(['uid', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == uid &&
+        isValidUsername(data.username) &&
+        isValidUsernameLower(data.usernameLower) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 20 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'usernameLower', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'usernameLower', 'updatedAt']) &&
+        data.uid is string && data.uid == uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        isValidUsernameLower(data.usernameLower) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameReservation(data, usernameLower) {
+      return data.keys().hasAll(['uid', 'username', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'createdAt']) &&
+        data.uid is string && data.uid == request.auth.uid &&
+        isValidUsername(data.username) &&
+        data.username.lower() == usernameLower &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidClassicScore(data) {
+      return data.keys().hasAll(['uid', 'playerName', 'score', 'height', 'bestCombo', 'biome', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'playerName', 'score', 'height', 'bestCombo', 'biome', 'createdAt']) &&
+        data.uid is string && data.uid == request.auth.uid &&
+        data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 16 &&
+        data.score is number && data.score >= 1 && data.score <= 500000 &&
+        data.height is number && data.height >= 1 && data.height <= 50000 &&
+        data.bestCombo is number && data.bestCombo >= 0 && data.bestCombo <= 50000 &&
+        data.biome in ['dusk', 'moonlit', 'crimson'] &&
+        data.createdAt == request.time;
+    }
+
+    function isValidRushScore(data) {
+      return data.keys().hasAll(['uid', 'playerName', 'timeMs', 'height', 'bestCombo', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'playerName', 'timeMs', 'height', 'bestCombo', 'createdAt']) &&
+        data.uid is string && data.uid == request.auth.uid &&
+        data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 16 &&
+        data.timeMs is number && data.timeMs >= 1000 && data.timeMs <= 600000 &&
+        data.height is number && data.height == 80 &&
+        data.bestCombo is number && data.bestCombo >= 0 && data.bestCombo <= 5000 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidDuelRoom(data, roomId) {
+      return data.keys().hasAll(['roomId', 'status', 'isPublicMatchmaking', 'seed', 'summitHeight', 'hostUid', 'hostName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['roomId', 'status', 'isPublicMatchmaking', 'seed', 'summitHeight', 'hostUid', 'hostName', 'guestUid', 'guestName', 'winnerUid', 'startedAtMs', 'createdAt', 'updatedAt']) &&
+        data.roomId is string && data.roomId == roomId &&
+        data.status in ['waiting', 'countdown', 'playing', 'finished', 'cancelled'] &&
+        data.isPublicMatchmaking is bool &&
+        data.seed is number && data.seed >= 1 && data.seed <= 2147483647 &&
+        data.summitHeight is number && data.summitHeight >= 40 && data.summitHeight <= 200 &&
+        data.hostUid is string && data.hostUid.size() <= 128 &&
+        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 20 &&
+        (!('guestUid' in data) || data.guestUid == null || (data.guestUid is string && data.guestUid.size() <= 128)) &&
+        (!('guestName' in data) || data.guestName == null || (data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 20)) &&
+        (!('winnerUid' in data) || data.winnerUid == null || (data.winnerUid is string && data.winnerUid.size() <= 128)) &&
+        (!('startedAtMs' in data) || data.startedAtMs == null || (data.startedAtMs is number && data.startedAtMs >= 0)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDuelPlayer(data, playerUid) {
+      return data.keys().hasAll(['uid', 'name', 'role', 'height', 'side', 'stunUntilMs', 'hits', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'role', 'height', 'side', 'stunUntilMs', 'hits', 'finishedAtMs', 'updatedAt']) &&
+        data.uid is string && data.uid == playerUid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 20 &&
+        data.role in ['host', 'guest'] &&
+        data.height is number && data.height >= 0 && data.height <= 200 &&
+        data.side in ['left', 'right'] &&
+        data.stunUntilMs is number && data.stunUntilMs >= 0 &&
+        data.hits is number && data.hits >= 0 && data.hits <= 5000 &&
+        (!('finishedAtMs' in data) || data.finishedAtMs == null || (data.finishedAtMs is number && data.finishedAtMs >= 0)) &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Users (Split PII Isolation) ---
+    match /users/{userId}/public/profile {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserPublic(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserPublic(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['username', 'usernameLower', 'displayName', 'updatedAt']);
+    }
+
+    match /users/{userId}/private/account {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserPrivate(incoming(), userId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserPrivate(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'usernameLower', 'updatedAt']);
+    }
+
+    // --- Unique Ninja ID Reservations ---
+    match /usernames/{usernameLower} {
+      allow get: if isValidUsernameLower(usernameLower);
+      allow create: if isValidUsernameLower(usernameLower) && isSignedIn() &&
+        isValidUsernameReservation(incoming(), usernameLower) &&
+        incoming().createdAt == request.time;
+    }
+
+    // --- Global Leaderboards (Public Read, Immutable Authenticated Write) ---
+    match /scores_classic/{scoreId} {
+      allow get: if isValidId(scoreId);
+      allow list: if resource.data.score >= 1;
+      allow create: if isValidId(scoreId) && isSignedIn() && isValidClassicScore(incoming());
+    }
+
+    match /scores_rush/{scoreId} {
+      allow get: if isValidId(scoreId);
+      allow list: if resource.data.height == 80;
+      allow create: if isValidId(scoreId) && isSignedIn() && isValidRushScore(incoming());
+    }
+
+    // --- Duel Kembar Multiplayer Rooms ---
+    match /duel_rooms/{roomId} {
+      allow get: if isValidRoomCode(roomId) && isSignedIn();
+      allow list: if isSignedIn() &&
+        resource.data.status == 'waiting' &&
+        resource.data.isPublicMatchmaking == true;
+
+      allow create: if isValidRoomCode(roomId) && isSignedIn() &&
+        isValidDuelRoom(incoming(), roomId) &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().status == 'waiting' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidRoomCode(roomId) && isSignedIn() &&
+        isValidDuelRoom(incoming(), roomId) &&
+        existing().status != 'finished' &&
+        existing().status != 'cancelled' &&
+        incoming().roomId == existing().roomId &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().seed == existing().seed &&
+        incoming().summitHeight == existing().summitHeight &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Guest joins a waiting room
+          (
+            existing().status == 'waiting' &&
+            existing().hostUid != request.auth.uid &&
+            incoming().guestUid == request.auth.uid &&
+            incoming().status == 'countdown' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'guestName', 'status', 'startedAtMs', 'updatedAt'])
+          ) ||
+          // Action 2: Host starts playing once countdown passes
+          (
+            (existing().hostUid == request.auth.uid || existing().guestUid == request.auth.uid) &&
+            existing().status == 'countdown' &&
+            incoming().status == 'playing' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          // Action 3: Participant declares finish / winner
+          (
+            (existing().hostUid == request.auth.uid || existing().guestUid == request.auth.uid) &&
+            (existing().status == 'playing' || existing().status == 'countdown') &&
+            incoming().status == 'finished' &&
+            (incoming().winnerUid == existing().hostUid || incoming().winnerUid == existing().guestUid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerUid', 'updatedAt'])
+          ) ||
+          // Action 4: Host cancels a waiting room
+          (
+            existing().hostUid == request.auth.uid &&
+            existing().status == 'waiting' &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      match /players/{playerUid} {
+        function parentRoom() {
+          return get(/databases/$(database)/documents/duel_rooms/$(roomId)).data;
+        }
+        function isRoomParticipant(room) {
+          return isSignedIn() && (room.hostUid == request.auth.uid || room.guestUid == request.auth.uid);
+        }
+
+        allow get: if isValidRoomCode(roomId) && isValidId(playerUid) && isRoomParticipant(parentRoom());
+        allow list: if isValidRoomCode(roomId) && isRoomParticipant(parentRoom());
+
+        allow create: if isValidRoomCode(roomId) && isValidId(playerUid) &&
+          isOwner(playerUid) &&
+          isValidDuelPlayer(incoming(), playerUid) &&
+          isRoomParticipant(parentRoom()) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidRoomCode(roomId) && isValidId(playerUid) &&
+          isOwner(playerUid) &&
+          isValidDuelPlayer(incoming(), playerUid) &&
+          isRoomParticipant(parentRoom()) &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'height', 'side', 'stunUntilMs', 'hits', 'finishedAtMs', 'updatedAt']);
+      }
+    }
+  }
+}

@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+:root {
+  --font-pixel: "Press Start 2P", monospace;
+  --font-ui: "Chakra Petch", sans-serif;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: #161124;
+  color: #f8efd4;
+  font-family: var(--font-ui);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+.font-pixel {
+  font-family: var(--font-pixel);
+}
+
+.font-ui {
+  font-family: var(--font-ui);
+}
+
+.pixel-canvas {
+  image-rendering: -moz-crisp-edges;
+  image-rendering: -webkit-crisp-edges;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.pixel-panel {
+  background-color: rgba(24, 17, 36, 0.94);
+  border: 3px solid #d4a359;
+  box-shadow:
+    inset 0 0 0 2px #3b242e,
+    0 6px 0 0 rgba(10, 6, 18, 0.85);
+}
+
+.pixel-btn {
+  border: 3px solid #f8efd4;
+  box-shadow:
+    inset 0 -3px 0 0 rgba(0, 0, 0, 0.28),
+    0 4px 0 0 #0d0814;
+  transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), background-color 120ms ease, filter 120ms ease;
+}
+
+.pixel-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.pixel-btn:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 0 -1px 0 0 rgba(0, 0, 0, 0.25),
+    0 1px 0 0 #0d0814;
+}
+
+.pixel-btn:focus-visible {
+  outline: 3px solid #fbbf24;
+  outline-offset: 2px;
+}
+
+.text-stroke-dark {
+  text-shadow:
+    0 3px 0 #120b1c,
+    2px 2px 0 #120b1c;
+}
+
+.text-stroke-sm {
+  text-shadow:
+    0 2px 0 #120b1c,
+    1px 1px 0 #120b1c;
+}
+
+.scanline-overlay {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0) 2px,
+    rgba(0, 0, 0, 0.08) 2px,
+    rgba(0, 0, 0, 0.08) 4px
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pixel-btn {
+    transition: none;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Kage Climb",
+  "description": "Game ninja 2D retro memanjat pohon dengan kontrol kanan-kiri, hindari dahan, dan papan skor tertinggi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
