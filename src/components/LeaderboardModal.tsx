@@ -20,7 +20,10 @@ function renderPlayerTitle(entry: { title?: string; isGameMaster?: boolean }) {
   }
 
   let colorClass = 'text-[#a795b8]';
-  if (label === 'Shogun Puncak') colorClass = 'text-[#ffc078] font-semibold';
+  if (label === 'CEO') colorClass = 'text-[#ff6b6b] font-bold drop-shadow-[0_0_5px_rgba(240,62,62,0.5)]';
+  else if (label === 'Chairman') colorClass = 'text-[#74c0fc] font-bold drop-shadow-[0_0_5px_rgba(51,154,240,0.45)]';
+  else if (label === 'V.I.P') colorClass = 'text-[#63e6be] font-bold drop-shadow-[0_0_5px_rgba(32,201,151,0.45)]';
+  else if (label === 'Shogun Puncak') colorClass = 'text-[#ffc078] font-semibold';
   else if (label === 'Legenda Rembulan') colorClass = 'text-[#c4b5fd] font-semibold';
   else if (label === 'Master Dahan') colorClass = 'text-[#ff8787] font-semibold';
   else if (label === 'Ninja Kilat') colorClass = 'text-[#74c0fc]';

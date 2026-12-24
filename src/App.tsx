@@ -2,11 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
 import { DuelArena } from './components/DuelArena';
 import { DuelLobbyModal } from './components/DuelLobbyModal';
+import { EventModal } from './components/EventModal';
 import { GameOverModal, PauseModal } from './components/GameModals';
 import { HudOverlay } from './components/HudOverlay';
 import { LeaderboardModal, LeaderboardTab } from './components/LeaderboardModal';
+import { ShopModal } from './components/ShopModal';
+import { SocialModal } from './components/SocialModal';
+import { ActiveWarDuelContext } from './components/social/GuildWarsTab';
 import { TitleOverlay } from './components/TitleOverlay';
 import { KageClimbEngine } from './game/engine';
+import {
+  DEFAULT_GLOBAL_EVENTS,
+  GlobalEventsConfig,
+  getEffectiveCoinRainState,
+  isSnowEventActive,
+} from './game/events';
 import { rankLeaderboard, rankRushLeaderboard } from './game/logic';
 import { getTitleRank, isGameMasterAccount } from './game/ranks';
 import { loadLeaderboard, loadMuted } from './game/storage';
@@ -24,6 +34,7 @@ import {
   isExplicitAuthInProgress,
   subscribeAuthState,
 } from './services/authService';
+import { addWalletCurrency, subscribeGlobalEvents } from './services/economyService';
 import {
   DuelRoomData,
   fetchCloudClassicLeaderboard,
@@ -31,6 +42,7 @@ import {
   submitCloudClassicScore,
   submitCloudRushScore,
 } from './services/gameCloudService';
+import { recordGuildWarRoundResult } from './services/socialService';
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -40,8 +52,14 @@ export default function App() {
   const [selectedMode, setSelectedMode] = useState<GameMode>('classic');
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showSocialModal, setShowSocialModal] = useState(false);
+  const [showShopModal, setShowShopModal] = useState(false);
+  const [showEventModal, setShowEventModal] = useState(false);
   const [showDuelLobby, setShowDuelLobby] = useState(false);
   const [activeDuelRoom, setActiveDuelRoom] = useState<DuelRoomData | null>(null);
+  const [activeWarContext, setActiveWarContext] = useState<ActiveWarDuelContext | null>(null);
+  const [eventsConfig, setEventsConfig] = useState<GlobalEventsConfig>(DEFAULT_GLOBAL_EVENTS);
+  const [eventTickNow, setEventTickNow] = useState(() => Date.now());
 
   const [cloudClassic, setCloudClassic] = useState<LeaderboardEntry[]>([]);
   const [cloudRush, setCloudRush] = useState<RushLeaderboardEntry[]>([]);
@@ -64,6 +82,7 @@ export default function App() {
       timeElapsedMs: 0,
       timeRemainingMs: 0,
       coins: 0,
+      snowflakes: 0,
       comboCount: 0,
       comboMultiplier: 1,
       comboTimer: 0,
@@ -101,10 +120,26 @@ export default function App() {
             email: user.email || '',
             trophies: 0,
             isGameMaster: isGameMasterAccount(user.email),
+            coins: 0,
+            crystals: 0,
+            snowflakes: 0,
+            ownedSkins: ['default'],
+            equippedSkin: 'default',
+            specialTitle: null,
           });
         });
     });
     return unsub;
+  }, []);
+
+  // Subscribe to GM global events config & refresh Friday 15:00-16:00 WIB clock every 30s
+  useEffect(() => {
+    const unsub = subscribeGlobalEvents(setEventsConfig);
+    const interval = window.setInterval(() => setEventTickNow(Date.now()), 30000);
+    return () => {
+      unsub();
+      window.clearInterval(interval);
+    };
   }, []);
 
   const refreshLeaderboards = useCallback(async () => {
@@ -171,6 +206,27 @@ export default function App() {
     engineRef.current?.setLeaderboard(topClassic);
   }, [topClassic]);
 
+  const effectiveCoinRain = useMemo(
+    () => getEffectiveCoinRainState(eventsConfig, eventTickNow),
+    [eventsConfig, eventTickNow]
+  );
+  const snowActive = useMemo(
+    () => isSnowEventActive(eventsConfig, eventTickNow),
+    [eventsConfig, eventTickNow]
+  );
+  const hasActiveEvent = effectiveCoinRain.active || snowActive;
+
+  useEffect(() => {
+    engineRef.current?.setSkin(profile?.equippedSkin ?? 'default');
+  }, [profile?.equippedSkin]);
+
+  useEffect(() => {
+    engineRef.current?.setEventState({
+      coinMultiplier: effectiveCoinRain.multiplier,
+      snowActive,
+    });
+  }, [effectiveCoinRain.multiplier, snowActive]);
+
   // Auto-submit completed runs directly to Online Top 10 Leaderboard (no manual Save button!)
   useEffect(() => {
     const summary = hud.runSummary;
@@ -202,7 +258,21 @@ export default function App() {
     setAutoSaveStatus('saving');
 
     const submitAuto = async () => {
-      const rank = getTitleRank(profile.trophies, profile.isGameMaster);
+      // Persist collected Coins, Snowflakes, and +1 Crystal on Kilat Puncak victory!
+      const crystalBonus = summary.mode === 'rush' && summary.outcome === 'victory' ? 1 : 0;
+      if (summary.coins > 0 || summary.snowflakes > 0 || crystalBonus > 0) {
+        void addWalletCurrency(profile, {
+          coins: summary.coins,
+          crystals: crystalBonus,
+          snowflakes: summary.snowflakes,
+        }).then((nextWallet) => {
+          if (!cancelled) {
+            setProfile((prev) => (prev ? { ...prev, ...nextWallet } : prev));
+          }
+        });
+      }
+
+      const rank = getTitleRank(profile.trophies, profile.isGameMaster, profile.specialTitle);
       const myNameUpper = profile.username.trim().toUpperCase();
       try {
         if (summary.mode === 'rush') {
@@ -277,18 +347,30 @@ export default function App() {
 
   // Close overlays via Escape
   useEffect(() => {
-    if (!showLeaderboard && !showAuthModal && !showDuelLobby) return;
+    if (
+      !showLeaderboard &&
+      !showAuthModal &&
+      !showDuelLobby &&
+      !showSocialModal &&
+      !showShopModal &&
+      !showEventModal
+    ) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         e.stopPropagation();
         if (showAuthModal) setShowAuthModal(false);
+        else if (showShopModal) setShowShopModal(false);
+        else if (showEventModal) setShowEventModal(false);
+        else if (showSocialModal) setShowSocialModal(false);
         else if (showLeaderboard) setShowLeaderboard(false);
         else if (showDuelLobby) setShowDuelLobby(false);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [showLeaderboard, showAuthModal, showDuelLobby]);
+  }, [showLeaderboard, showAuthModal, showDuelLobby, showSocialModal, showShopModal, showEventModal]);
 
   const handleStart = useCallback(() => {
     if (selectedMode === 'duel') {
@@ -347,6 +429,30 @@ export default function App() {
     setProfile((prev) => (prev ? { ...prev, trophies: nextTrophies } : prev));
   }, []);
 
+  const handleWalletUpdated = useCallback(
+    (wallet: { coins: number; crystals: number; snowflakes: number }) => {
+      setProfile((prev) => (prev ? { ...prev, ...wallet } : prev));
+    },
+    []
+  );
+
+  const handleProfilePatched = useCallback((patch: Partial<PlayerProfile>) => {
+    setProfile((prev) => (prev ? { ...prev, ...patch } : prev));
+  }, []);
+
+  const handleGuildIdChanged = useCallback((guildId: string | null) => {
+    setProfile((prev) => (prev ? { ...prev, guildId } : prev));
+  }, []);
+
+  const handleDuelComplete = useCallback(
+    (winnerUid: string) => {
+      if (activeWarContext) {
+        void recordGuildWarRoundResult(activeWarContext.warId, activeWarContext.slot, winnerUid);
+      }
+    },
+    [activeWarContext]
+  );
+
   const bestScore = topClassic.length > 0 ? topClassic[0].score : 0;
 
   return (
@@ -362,19 +468,30 @@ export default function App() {
       </div>
 
       {/* Title Screen */}
-      {!inDuel && hud.phase === 'title' && !showLeaderboard && !showAuthModal && !showDuelLobby && (
-        <TitleOverlay
-          selectedMode={selectedMode}
-          onSelectMode={setSelectedMode}
-          bestScore={bestScore}
-          profile={profile}
-          muted={hud.muted}
-          onToggleMute={handleToggleMute}
-          onStart={handleStart}
-          onOpenLeaderboard={() => handleOpenLeaderboard(selectedMode === 'rush' ? 'rush' : 'classic')}
-          onOpenAuth={() => setShowAuthModal(true)}
-        />
-      )}
+      {!inDuel &&
+        hud.phase === 'title' &&
+        !showLeaderboard &&
+        !showAuthModal &&
+        !showDuelLobby &&
+        !showSocialModal &&
+        !showShopModal &&
+        !showEventModal && (
+          <TitleOverlay
+            selectedMode={selectedMode}
+            onSelectMode={setSelectedMode}
+            bestScore={bestScore}
+            profile={profile}
+            muted={hud.muted}
+            hasActiveEvent={hasActiveEvent}
+            onToggleMute={handleToggleMute}
+            onStart={handleStart}
+            onOpenLeaderboard={() => handleOpenLeaderboard(selectedMode === 'rush' ? 'rush' : 'classic')}
+            onOpenAuth={() => setShowAuthModal(true)}
+            onOpenSocial={() => setShowSocialModal(true)}
+            onOpenShop={() => setShowShopModal(true)}
+            onOpenEvent={() => setShowEventModal(true)}
+          />
+        )}
 
       {/* Active Playing / Paused HUD */}
       {!inDuel && hud.phase !== 'title' && (
@@ -447,12 +564,51 @@ export default function App() {
         />
       )}
 
+      {/* Social Modal (Friends, Private Chat, Guild with Gallery Logo & Chat, Guild Wars 3v3) */}
+      {!inDuel && showSocialModal && (
+        <SocialModal
+          profile={profile}
+          onGuildIdChanged={handleGuildIdChanged}
+          onRequireLogin={() => {
+            setShowAuthModal(true);
+          }}
+          onStartWarDuel={(room, ctx) => {
+            setShowSocialModal(false);
+            setActiveWarContext(ctx);
+            setActiveDuelRoom(room);
+          }}
+          onClose={() => setShowSocialModal(false)}
+        />
+      )}
+
+      {/* Shop Skin Modal */}
+      {!inDuel && showShopModal && (
+        <ShopModal
+          profile={profile}
+          onProfilePatched={handleProfilePatched}
+          onRequireLogin={() => {
+            setShowAuthModal(true);
+          }}
+          onClose={() => setShowShopModal(false)}
+        />
+      )}
+
+      {/* Event & Berita Modal (GM Controls & Cosmetic Titles) */}
+      {!inDuel && showEventModal && (
+        <EventModal
+          profile={profile}
+          eventsConfig={eventsConfig}
+          onClose={() => setShowEventModal(false)}
+        />
+      )}
+
       {/* Auth / Account Modal */}
       {!inDuel && showAuthModal && (
         <AuthModal
           profile={profile}
           onAuthenticated={(p) => {
             setProfile(p);
+            void refreshLeaderboards();
           }}
           onSignedOut={() => setProfile(null)}
           onClose={() => setShowAuthModal(false)}
@@ -464,10 +620,18 @@ export default function App() {
         <DuelArena
           room={activeDuelRoom}
           profile={profile}
+          coinMultiplier={effectiveCoinRain.multiplier}
+          snowActive={snowActive}
+          warLabel={activeWarContext?.warLabel}
           onTrophiesUpdated={handleTrophiesUpdated}
+          onWalletUpdated={handleWalletUpdated}
+          onDuelComplete={handleDuelComplete}
           onLeave={() => {
+            const wasWar = Boolean(activeWarContext);
             setActiveDuelRoom(null);
+            setActiveWarContext(null);
             setShowDuelLobby(false);
+            if (wasWar) setShowSocialModal(true);
             engineRef.current?.goToTitle();
           }}
         />

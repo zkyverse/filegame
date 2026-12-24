@@ -6,6 +6,7 @@ import {
   qualifiesForLeaderboard,
   tickComboTimer,
 } from './logic';
+import { NinjaSkinId, getNinjaSkin } from './skins';
 import {
   BIOME_PALETTES,
   drawBranch,
@@ -15,6 +16,8 @@ import {
   drawNinjaSprite,
   drawPixelArrow,
   drawRetroBackground,
+  drawSnowfall,
+  drawSnowflakePickup,
   drawSummitBanner,
   drawTimeBonusPickup,
   drawTrunkSegment,
@@ -87,7 +90,8 @@ const SCARF_NODES = 7;
 const VIRTUAL_H = 360;
 const SEG_H = 38;
 const TRUNK_W = 36;
-const PLAYER_OFFSET_X = 29; // distance from trunk center to ninja center
+const PLAYER_OFFSET_X = 29; // distance from trunk center to ninja center while climbing
+const LOBBY_OFFSET_X = 36; // clear standing spot on the grass beside the tree trunk in lobby
 const PLAYER_SCREEN_Y = 236; // vertical anchor of player in virtual space
 
 export class KageClimbEngine {
@@ -109,6 +113,9 @@ export class KageClimbEngine {
   private bestScore = 0;
   private leaderboardEntries: LeaderboardEntry[] = [];
   private suspended = false;
+  private skinId: NinjaSkinId = 'default';
+  private coinMultiplier: 1 | 2 | 3 = 1;
+  private snowActive = false;
   private runSummary: RunSummary | null = null;
   private onHudUpdate: (snapshot: HudSnapshot) => void;
   private lastHudPush = 0;
@@ -120,10 +127,10 @@ export class KageClimbEngine {
 
   // Smooth visual & game-feel state
   private scrollY = 0; // visual camera index * SEG_H
-  private playerVisualX = -PLAYER_OFFSET_X;
+  private playerVisualX = -LOBBY_OFFSET_X;
   private playerJumpArc = 0; // 0..1 hop progress
-  private playerJumpFromX = -PLAYER_OFFSET_X;
-  private playerJumpTargetX = -PLAYER_OFFSET_X;
+  private playerJumpFromX = -LOBBY_OFFSET_X;
+  private playerJumpTargetX = -LOBBY_OFFSET_X;
   private squashX = 1;
   private squashY = 1;
   private hitstopTimer = 0;
@@ -259,6 +266,15 @@ export class KageClimbEngine {
     this.pushHudSnapshot(true);
   }
 
+  public setSkin(skinId: NinjaSkinId): void {
+    this.skinId = skinId;
+  }
+
+  public setEventState(opts: { coinMultiplier: 1 | 2 | 3; snowActive: boolean }): void {
+    this.coinMultiplier = opts.coinMultiplier;
+    this.snowActive = opts.snowActive;
+  }
+
   public setSuspended(suspended: boolean): void {
     this.suspended = suspended;
     if (suspended) {
@@ -305,7 +321,14 @@ export class KageClimbEngine {
       document.activeElement.blur();
     }
 
-    this.state = createInitialGameState('playing', Math.random, mode);
+    this.state = createInitialGameState(
+      'playing',
+      Math.random,
+      mode,
+      undefined,
+      this.coinMultiplier,
+      this.snowActive
+    );
     this.runSummary = null;
     this.pendingGameOverModal = false;
     this.koBeatTimer = 0;
@@ -340,7 +363,9 @@ export class KageClimbEngine {
     this.runSummary = null;
     this.pendingGameOverModal = false;
     this.scrollY = 0;
-    this.playerVisualX = -PLAYER_OFFSET_X;
+    this.playerVisualX = -LOBBY_OFFSET_X;
+    this.playerJumpFromX = -LOBBY_OFFSET_X;
+    this.playerJumpTargetX = -LOBBY_OFFSET_X;
     this.koOffsetX = 0;
     this.koOffsetY = 0;
     this.koRot = 0;
@@ -437,7 +462,7 @@ export class KageClimbEngine {
 
   private processClimbInput(side: Side): void {
     const prevSide = this.state.playerSide;
-    const result = attemptClimb(this.state, side);
+    const result = attemptClimb(this.state, side, Math.random, this.coinMultiplier, this.snowActive);
     const crossedTrunk = prevSide !== side;
 
     if (result.hitBranch) {
@@ -494,6 +519,13 @@ export class KageClimbEngine {
       this.audio.playCoin();
     }
 
+    if (result.collectedSnowflake) {
+      const cx = this.virtualW / 2 + this.playerJumpTargetX;
+      this.spawnBurst(cx, PLAYER_SCREEN_Y - 10, 12, ['#d0ebff', '#74c0fc', '#ffffff'], 105);
+      this.spawnFloatingText(cx, PLAYER_SCREEN_Y - 22, '❄+1', '#a5d8ff');
+      this.audio.playCoin();
+    }
+
     if (result.collectedTimeBonus) {
       const cx = this.virtualW / 2 + this.playerJumpTargetX;
       this.spawnBurst(cx, PLAYER_SCREEN_Y - 12, 16, ['#38d9a9', '#96f2d7', '#ffd43b', '#e6fcf5'], 125);
@@ -526,6 +558,7 @@ export class KageClimbEngine {
         timedOut: false,
         bestCombo: this.state.bestCombo,
         coins: this.state.coins,
+        snowflakes: this.state.snowflakes,
         hitsTaken: this.state.hitsTaken,
         biome: this.state.biome,
         hitSide: null,
@@ -606,6 +639,7 @@ export class KageClimbEngine {
       timedOut: this.state.timedOut,
       bestCombo: this.state.bestCombo,
       coins: this.state.coins,
+      snowflakes: this.state.snowflakes,
       hitsTaken: this.state.hitsTaken,
       biome: this.state.biome,
       hitSide: this.state.hitBranchSide,
@@ -841,6 +875,12 @@ export class KageClimbEngine {
         drawGoldCoin(octx, coinX, coinY, this.animTime);
       }
 
+      if (seg.snowflake) {
+        const snowX = centerX + (seg.snowflake === 'left' ? -PLAYER_OFFSET_X - 4 : PLAYER_OFFSET_X + 4);
+        const snowY = segY + SEG_H * 0.52;
+        drawSnowflakePickup(octx, snowX, snowY, this.animTime);
+      }
+
       if (seg.timeBonus) {
         const bonusX = centerX + (seg.timeBonus === 'left' ? -PLAYER_OFFSET_X - 4 : PLAYER_OFFSET_X + 4);
         const bonusY = segY + SEG_H * 0.5;
@@ -872,6 +912,7 @@ export class KageClimbEngine {
     }
 
     // 5. Afterimages (when leaping across or on combo fever)
+    const skinDef = getNinjaSkin(this.skinId);
     for (const img of this.afterimages) {
       if (!img.active) continue;
       octx.save();
@@ -886,23 +927,35 @@ export class KageClimbEngine {
         0,
         'leap',
         true,
-        this.animTime
+        this.animTime,
+        this.skinId
       );
       octx.restore();
     }
 
-    // 6. Flowing crimson scarf ribbon behind ninja
+    // 6. Flowing skin-matched scarf ribbon behind ninja
     for (let i = this.scarf.length - 1; i >= 1; i--) {
       const node = this.scarf[i];
       const sz = i < 3 ? 4 : i < 5 ? 3 : 2;
-      octx.fillStyle = i % 2 === 0 ? '#e03131' : '#ff6b6b';
+      octx.fillStyle = i % 2 === 0 ? skinDef.palette.scarfA : skinDef.palette.scarfB;
       octx.fillRect(Math.round(node.x - sz / 2), Math.round(node.y - sz / 2), sz, sz);
     }
 
-    // 7. Player ninja sprite
+    // 7. Player ninja sprite (stands upright in lobby; grips tree once playing)
     const ninjaX = centerX + this.playerVisualX + this.koOffsetX;
-    const ninjaY = PLAYER_SCREEN_Y - Math.sin(this.playerJumpArc * Math.PI) * 7 + this.koOffsetY;
-    const pose = this.pendingGameOverModal || this.state.phase === 'gameover' ? 'ko' : this.playerJumpArc > 0.25 ? 'leap' : 'cling';
+    const isLobbyIdle = this.state.phase === 'title';
+    const ninjaY =
+      (isLobbyIdle ? PLAYER_SCREEN_Y + 2 : PLAYER_SCREEN_Y) -
+      Math.sin(this.playerJumpArc * Math.PI) * 7 +
+      this.koOffsetY;
+    const pose =
+      this.pendingGameOverModal || this.state.phase === 'gameover'
+        ? 'ko'
+        : isLobbyIdle
+          ? 'idle'
+          : this.playerJumpArc > 0.25
+            ? 'leap'
+            : 'cling';
     drawNinjaSprite(
       octx,
       ninjaX,
@@ -913,7 +966,8 @@ export class KageClimbEngine {
       this.koRot,
       pose,
       this.hitFlashTimer > 0,
-      this.animTime
+      this.animTime,
+      this.skinId
     );
 
     if (this.state.stunRemaining > 0) {
@@ -929,11 +983,15 @@ export class KageClimbEngine {
     }
     octx.globalAlpha = 1;
 
-    // 9. Foreground ambient petals
-    for (let i = 1; i < AMBIENT_PETALS; i += 2) {
-      const p = this.ambientPetals[i];
-      octx.fillStyle = palette.petal;
-      octx.fillRect(Math.round(p.x), Math.round(p.y), p.size, Math.max(1, p.size - 1));
+    // 9. Foreground ambient petals (replaced by lightweight snowfall during Snow Event)
+    if (this.snowActive) {
+      drawSnowfall(octx, w, h, this.animTime);
+    } else {
+      for (let i = 1; i < AMBIENT_PETALS; i += 2) {
+        const p = this.ambientPetals[i];
+        octx.fillStyle = palette.petal;
+        octx.fillRect(Math.round(p.x), Math.round(p.y), p.size, Math.max(1, p.size - 1));
+      }
     }
 
     // 10. Floating retro pixel bonus callouts (+5, x2!)
@@ -988,6 +1046,7 @@ export class KageClimbEngine {
       timeElapsedMs: Math.round(this.state.timeElapsed * 1000),
       timeRemainingMs: Math.round(this.state.timeRemaining * 1000),
       coins: this.state.coins,
+      snowflakes: this.state.snowflakes,
       comboCount: this.state.comboCount,
       comboMultiplier: this.state.comboMultiplier,
       comboTimer: this.state.comboTimer,

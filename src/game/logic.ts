@@ -69,7 +69,9 @@ export function generateNextSegment(
   prevBranch: BranchSide,
   rng: () => number = Math.random,
   targetHeight: number | null = null,
-  mode: GameMode = 'classic'
+  mode: GameMode = 'classic',
+  coinMultiplier: 1 | 2 | 3 = 1,
+  snowActive = false
 ): TreeSegment {
   const barkVariant = Math.floor(rng() * 4);
 
@@ -81,6 +83,7 @@ export function generateNextSegment(
       branchStyle: 'leafy',
       coin: null,
       timeBonus: null,
+      snowflake: null,
       barkVariant,
     };
   }
@@ -101,15 +104,20 @@ export function generateNextSegment(
 
   let coin: Side | null = null;
   let timeBonus: Side | null = null;
+  let snowflake: Side | null = null;
 
   const safeLane: Side =
     branch === 'left' ? 'right' : branch === 'right' ? 'left' : rng() < 0.5 ? 'left' : 'right';
 
+  const effectiveCoinChance = Math.min(0.65, diff.coinChance * coinMultiplier);
+
   // In Kilat Puncak mode, place challenging +2.5s hourglass pickups periodically on safe lanes!
   if (mode === 'rush' && index >= 7 && index < (targetHeight ?? 80) - 3 && index % 8 === 0) {
     timeBonus = safeLane;
-  } else if (index >= SAFE_OPENING_SEGMENTS + 1 && rng() < diff.coinChance) {
+  } else if (index >= SAFE_OPENING_SEGMENTS + 1 && rng() < effectiveCoinChance) {
     coin = safeLane;
+  } else if (snowActive && index >= SAFE_OPENING_SEGMENTS + 1 && rng() < 0.22) {
+    snowflake = safeLane;
   }
 
   return {
@@ -119,6 +127,7 @@ export function generateNextSegment(
     branchStyle: branch === 'none' ? 'leafy' : pickBranchStyle(index, rng),
     coin,
     timeBonus,
+    snowflake,
     barkVariant,
   };
 }
@@ -127,14 +136,25 @@ export function createInitialTree(
   count: number = VISIBLE_TREE_BUFFER,
   rng: () => number = Math.random,
   targetHeight: number | null = null,
-  mode: GameMode = 'classic'
+  mode: GameMode = 'classic',
+  coinMultiplier: 1 | 2 | 3 = 1,
+  snowActive = false
 ): { segments: TreeSegment[]; nextSegmentId: number } {
   const segments: TreeSegment[] = [];
   let prevBranch: BranchSide = 'none';
   let id = 1;
 
   for (let i = 0; i < count; i++) {
-    const seg = generateNextSegment(id++, i, prevBranch, rng, targetHeight, mode);
+    const seg = generateNextSegment(
+      id++,
+      i,
+      prevBranch,
+      rng,
+      targetHeight,
+      mode,
+      coinMultiplier,
+      snowActive
+    );
     segments.push(seg);
     prevBranch = seg.branch;
   }
@@ -152,10 +172,19 @@ export function createInitialGameState(
   phase: CoreGameState['phase'] = 'title',
   rng: () => number = Math.random,
   mode: GameMode = 'classic',
-  customTargetHeight?: number | null
+  customTargetHeight?: number | null,
+  coinMultiplier: 1 | 2 | 3 = 1,
+  snowActive = false
 ): CoreGameState {
   const targetHeight = customTargetHeight !== undefined ? customTargetHeight : getTargetHeightForMode(mode);
-  const { segments, nextSegmentId } = createInitialTree(VISIBLE_TREE_BUFFER, rng, targetHeight, mode);
+  const { segments, nextSegmentId } = createInitialTree(
+    VISIBLE_TREE_BUFFER,
+    rng,
+    targetHeight,
+    mode,
+    coinMultiplier,
+    snowActive
+  );
   return {
     mode,
     phase,
@@ -165,6 +194,7 @@ export function createInitialGameState(
     height: 0,
     targetHeight,
     coins: 0,
+    snowflakes: 0,
     comboCount: 0,
     comboMultiplier: 1,
     bestCombo: 0,
@@ -185,7 +215,9 @@ export function createInitialGameState(
 export function attemptClimb(
   state: CoreGameState,
   chosenSide: Side,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  coinMultiplier: 1 | 2 | 3 = 1,
+  snowActive = false
 ): ClimbResult {
   if (state.phase !== 'playing' || state.stunRemaining > 0) {
     return {
@@ -195,6 +227,7 @@ export function attemptClimb(
       reachedSummit: false,
       collectedCoin: false,
       collectedTimeBonus: false,
+      collectedSnowflake: false,
       pointsEarned: 0,
       leveledUpCombo: false,
       biomeChanged: false,
@@ -212,6 +245,7 @@ export function attemptClimb(
       reachedSummit: false,
       collectedCoin: false,
       collectedTimeBonus: false,
+      collectedSnowflake: false,
       pointsEarned: 0,
       leveledUpCombo: false,
       biomeChanged: false,
@@ -236,6 +270,7 @@ export function attemptClimb(
         reachedSummit: false,
         collectedCoin: false,
         collectedTimeBonus: false,
+        collectedSnowflake: false,
         pointsEarned: 0,
         leveledUpCombo: false,
         biomeChanged: false,
@@ -255,6 +290,7 @@ export function attemptClimb(
       reachedSummit: false,
       collectedCoin: false,
       collectedTimeBonus: false,
+      collectedSnowflake: false,
       pointsEarned: 0,
       leveledUpCombo: false,
       biomeChanged: false,
@@ -269,6 +305,7 @@ export function attemptClimb(
 
   const collectedCoin = targetSegment.coin === chosenSide;
   const collectedTimeBonus = state.mode === 'rush' && targetSegment.timeBonus === chosenSide;
+  const collectedSnowflake = targetSegment.snowflake === chosenSide;
   const basePoints = nextMultiplier;
   const pointsEarned = basePoints + (collectedCoin ? COIN_BONUS_POINTS : 0);
 
@@ -284,11 +321,12 @@ export function attemptClimb(
   const reachedSummit = state.targetHeight !== null && nextHeight >= state.targetHeight;
 
   let nextSegments = state.segments.map((seg) =>
-    (collectedCoin || collectedTimeBonus) && seg.id === targetSegment.id
+    (collectedCoin || collectedTimeBonus || collectedSnowflake) && seg.id === targetSegment.id
       ? {
           ...seg,
           coin: collectedCoin ? null : seg.coin,
           timeBonus: collectedTimeBonus ? null : seg.timeBonus,
+          snowflake: collectedSnowflake ? null : seg.snowflake,
         }
       : seg
   );
@@ -303,7 +341,9 @@ export function attemptClimb(
       lastSeg.branch,
       rng,
       state.targetHeight,
-      state.mode
+      state.mode,
+      coinMultiplier,
+      snowActive
     );
     nextSegments.push(newSeg);
   }
@@ -317,6 +357,7 @@ export function attemptClimb(
       height: nextHeight,
       score: state.score + pointsEarned,
       coins: state.coins + (collectedCoin ? 1 : 0),
+      snowflakes: state.snowflakes + (collectedSnowflake ? 1 : 0),
       comboCount: nextComboCount,
       comboMultiplier: nextMultiplier,
       bestCombo: nextBestCombo,
@@ -333,6 +374,7 @@ export function attemptClimb(
     reachedSummit,
     collectedCoin,
     collectedTimeBonus,
+    collectedSnowflake,
     pointsEarned,
     leveledUpCombo,
     biomeChanged,

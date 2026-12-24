@@ -128,7 +128,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const updated = await changeUsername(profile, newUsername);
       onAuthenticated(updated);
       setNewUsername(updated.username);
-      setInfoMsg(`Username berhasil diubah menjadi @${updated.username}!`);
+      setInfoMsg(`Username berhasil diubah menjadi ${updated.username}!`);
     } catch (err) {
       setErrorMsg(friendlyAuthError(err));
     } finally {
@@ -174,7 +174,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="font-pixel text-xs text-[#ffd43b]">{profile.displayName}</div>
-                  <div className="mt-1 text-xs text-[#cbb9d9]">ID: @{profile.username}</div>
+                  <div className="mt-1 text-xs text-[#cbb9d9]">ID: {profile.username}</div>
                   {profile.email && (
                     <div className="mt-0.5 text-xs text-[#cbb9d9]">{profile.email}</div>
                   )}

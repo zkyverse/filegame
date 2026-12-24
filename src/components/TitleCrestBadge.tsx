@@ -1,33 +1,37 @@
 import React from 'react';
-import { getTitleRank } from '../game/ranks';
+import { SpecialTitleId, getTitleRank } from '../game/ranks';
 
 interface TitleCrestBadgeProps {
   trophies: number;
   isGameMaster?: boolean;
+  specialTitle?: SpecialTitleId | null;
   compact?: boolean;
   showTrophies?: boolean;
 }
 
 /**
  * Bespoke carved SVG rank emblem rendered cleanly in the corner.
- * Escalates from engraved bronze up to imperial Shogun gold and the exclusive
- * ultra-luxury obsidian + diamond + sovereign gold crown crest for Game Master.
+ * Escalates from engraved bronze up to imperial Shogun gold, GM-awarded luxury
+ * V.I.P / Chairman / CEO crests, and the ultimate obsidian + sovereign gold crown
+ * crest reserved exclusively for Game Master.
  */
 export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
   trophies,
   isGameMaster = false,
+  specialTitle = null,
   compact = false,
   showTrophies = true,
 }) => {
-  const rank = getTitleRank(trophies, isGameMaster);
+  const rank = getTitleRank(trophies, isGameMaster, specialTitle);
   const gm = rank.isGameMaster;
-  const isHigh = gm || rank.id === 'shogun' || rank.id === 'amethyst' || rank.id === 'crimson';
+  const isSpecial = Boolean(rank.isSpecialTitle);
+  const isHigh = gm || isSpecial || rank.id === 'shogun' || rank.id === 'amethyst' || rank.id === 'crimson';
 
   return (
     <div
       className={`relative inline-flex items-center ${compact ? 'gap-1.5' : 'gap-2'} select-none`}
       style={{
-        filter: `drop-shadow(0 3px 0 rgba(13, 8, 22, 0.92)) drop-shadow(0 0 ${gm ? '12px' : isHigh ? '7px' : '4px'} ${rank.glow})`,
+        filter: `drop-shadow(0 3px 0 rgba(13, 8, 22, 0.92)) drop-shadow(0 0 ${gm ? '12px' : isSpecial ? '9px' : isHigh ? '7px' : '4px'} ${rank.glow})`,
       }}
     >
       {/* Engraved crest frame background SVG */}
@@ -47,6 +51,12 @@ export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
                   <stop offset="0%" stopColor="#1b091c" />
                   <stop offset="48%" stopColor="#3b1533" />
                   <stop offset="100%" stopColor="#140a18" />
+                </>
+              ) : isSpecial ? (
+                <>
+                  <stop offset="0%" stopColor={rank.secondary} />
+                  <stop offset="50%" stopColor="#181229" />
+                  <stop offset="100%" stopColor="#0f0a1c" />
                 </>
               ) : (
                 <>
@@ -79,7 +89,7 @@ export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
             points="10,2 210,2 218,12 218,32 210,42 10,42 2,32 2,12"
             fill={`url(#crest-bg-${rank.id})`}
             stroke={`url(#crest-rim-${rank.id})`}
-            strokeWidth={gm ? '3' : '2.2'}
+            strokeWidth={gm ? '3' : isSpecial ? '2.5' : '2.2'}
           />
 
           {/* Inner engraved filigree line */}
@@ -87,7 +97,7 @@ export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
             points="13,6 207,6 213,13 213,31 207,38 13,38 7,31 7,13"
             fill="none"
             stroke={rank.accent}
-            strokeOpacity={gm ? '0.92' : isHigh ? '0.58' : '0.35'}
+            strokeOpacity={gm ? '0.92' : isSpecial ? '0.72' : isHigh ? '0.58' : '0.35'}
             strokeWidth={gm ? '1.3' : '1'}
           />
 
@@ -95,8 +105,8 @@ export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
           <rect x="6" y="19" width="4" height="6" transform="rotate(45 8 22)" fill={rank.accent} />
           <rect x="210" y="19" width="4" height="6" transform="rotate(45 212 22)" fill={rank.accent} />
 
-          {/* Luxury double side flourish notches for high tiers & Game Master */}
-          {(gm || rank.id === 'shogun' || rank.id === 'amethyst') && (
+          {/* Luxury double side flourish notches for high tiers, special titles & Game Master */}
+          {(gm || isSpecial || rank.id === 'shogun' || rank.id === 'amethyst') && (
             <>
               <path d="M18 2 L28 2 L23 7 Z" fill={rank.accent} />
               <path d="M192 2 L202 2 L197 7 Z" fill={rank.accent} />
@@ -115,7 +125,7 @@ export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
           )}
         </svg>
 
-        {/* Left bespoke icon emblem (Crown for GM, Winged Trophy for Shogun, Carved Medallion otherwise) */}
+        {/* Left bespoke icon emblem */}
         <svg
           viewBox="0 0 28 28"
           className={`relative z-10 shrink-0 ${compact ? 'h-4 w-4' : 'h-5 w-5'}`}
@@ -123,7 +133,6 @@ export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
         >
           {gm ? (
             <>
-              {/* Sovereign Game Master Crown + Crimson Gem */}
               <path
                 d="M3 20 L5 9 L10 14 L14 5 L18 14 L23 9 L25 20 Z"
                 fill="#ffd43b"
@@ -137,9 +146,41 @@ export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
               <circle cx="14" cy="4.2" r="1.8" fill="#fff9db" />
               <circle cx="23" cy="8.5" r="1.5" fill="#fff9db" />
             </>
+          ) : rank.id === 'vip' ? (
+            <>
+              <polygon
+                points="14,3 24,11 19,24 9,24 4,11"
+                fill="#20c997"
+                stroke="#0d1b18"
+                strokeWidth="1.8"
+              />
+              <polygon points="14,7 19,12 14,20 9,12" fill="#ffe066" />
+              <circle cx="14" cy="12.5" r="2" fill="#fff9db" />
+            </>
+          ) : rank.id === 'chairman' ? (
+            <>
+              <polygon
+                points="14,3 23,8 23,19 14,25 5,19 5,8"
+                fill="#339af0"
+                stroke="#0b1829"
+                strokeWidth="1.8"
+              />
+              <path d="M9 17 L11 11 L14 14 L17 11 L19 17 Z" fill="#e7f5ff" />
+              <circle cx="14" cy="8" r="1.6" fill="#ffd43b" />
+            </>
+          ) : rank.id === 'ceo' ? (
+            <>
+              <polygon
+                points="14,2 25,14 14,26 3,14"
+                fill="#f03e3e"
+                stroke="#180a12"
+                strokeWidth="1.8"
+              />
+              <polygon points="14,7 20,14 14,21 8,14" fill="#ffd43b" />
+              <circle cx="14" cy="14" r="2.2" fill="#fff9db" />
+            </>
           ) : (
             <>
-              {/* Engraved Trophy */}
               <path
                 d="M7 5 h14 v4 c0 4-3 7-7 7 s-7-3-7-7 V5 z"
                 fill={rank.primary}
@@ -165,7 +206,9 @@ export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
               color: gm ? '#fff9db' : rank.accent,
               textShadow: gm
                 ? '0 1px 0 #4a122e, 0 0 8px rgba(255,212,59,0.9)'
-                : '0 1px 0 #0d0814',
+                : isSpecial
+                  ? `0 1px 0 #0d0814, 0 0 6px ${rank.glow}`
+                  : '0 1px 0 #0d0814',
             }}
           >
             {rank.label.toUpperCase()}

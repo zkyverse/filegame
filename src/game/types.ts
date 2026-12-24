@@ -12,6 +12,7 @@ export interface TreeSegment {
   branchStyle: BranchStyle;
   coin: Side | null;
   timeBonus: Side | null;
+  snowflake: Side | null;
   barkVariant: number;
 }
 
@@ -24,6 +25,7 @@ export interface CoreGameState {
   height: number;
   targetHeight: number | null; // 80 for rush, 100 for duel, null for classic endless
   coins: number;
+  snowflakes: number;
   comboCount: number;
   comboMultiplier: number;
   bestCombo: number;
@@ -55,6 +57,7 @@ export interface ClimbResult {
   reachedSummit: boolean;
   collectedCoin: boolean;
   collectedTimeBonus: boolean;
+  collectedSnowflake: boolean;
   pointsEarned: number;
   leveledUpCombo: boolean;
   biomeChanged: boolean;
@@ -96,6 +99,7 @@ export interface RunSummary {
   timedOut: boolean;
   bestCombo: number;
   coins: number;
+  snowflakes: number;
   hitsTaken: number;
   biome: BiomeId;
   hitSide: Side | null;
@@ -113,6 +117,7 @@ export interface HudSnapshot {
   timeElapsedMs: number;
   timeRemainingMs: number;
   coins: number;
+  snowflakes: number;
   comboCount: number;
   comboMultiplier: number;
   comboTimer: number;

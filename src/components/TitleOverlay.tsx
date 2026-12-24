@@ -10,10 +10,14 @@ interface TitleOverlayProps {
   bestScore: number;
   profile: PlayerProfile | null;
   muted: boolean;
+  hasActiveEvent: boolean;
   onToggleMute: () => void;
   onStart: () => void;
   onOpenLeaderboard: () => void;
   onOpenAuth: () => void;
+  onOpenSocial: () => void;
+  onOpenShop: () => void;
+  onOpenEvent: () => void;
 }
 
 const MODES: GameMode[] = ['classic', 'rush', 'duel'];
@@ -24,16 +28,20 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   bestScore,
   profile,
   muted,
+  hasActiveEvent,
   onToggleMute,
   onStart,
   onOpenLeaderboard,
   onOpenAuth,
+  onOpenSocial,
+  onOpenShop,
+  onOpenEvent,
 }) => {
   const modeMeta = MODE_LABELS[selectedMode];
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-between px-4 py-3 sm:py-5">
-      {/* Top-left sound toggle & install app trigger on menu */}
+      {/* Top-left sound toggle, install app & social navigation (Social snaps up when Install hides after installing!) */}
       <div className="pointer-events-auto fixed left-3 top-3 sm:left-5 sm:top-4 z-30 flex flex-col items-start gap-1.5">
         <button
           type="button"
@@ -42,15 +50,15 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             e.currentTarget.blur();
             onToggleMute();
           }}
-          className="pixel-btn font-pixel flex cursor-pointer items-center gap-1.5 bg-[#2a213d]/95 px-2.5 py-2 text-[9px] sm:text-[10px] text-[#f8efd4] whitespace-nowrap shrink-0"
+          className="pixel-btn font-pixel flex cursor-pointer items-center gap-1.5 bg-[#2a213d]/95 px-2.5 py-1.5 sm:py-2 text-[9px] sm:text-[10px] text-[#f8efd4] whitespace-nowrap shrink-0"
         >
           {muted ? (
-            <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" aria-hidden="true">
+            <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" fill="none" aria-hidden="true">
               <path d="M4 9h4l5-4v14l-5-4H4V9Z" fill="#8b7d99" stroke="#0d0814" strokeWidth="1.8" />
               <path d="M16 9l5 6M21 9l-5 6" stroke="#ff6b6b" strokeWidth="2.4" strokeLinecap="square" />
             </svg>
           ) : (
-            <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" aria-hidden="true">
+            <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" fill="none" aria-hidden="true">
               <path d="M4 9h4l5-4v14l-5-4H4V9Z" fill="#f8efd4" stroke="#0d0814" strokeWidth="1.8" />
               <path d="M16 8c1.5 1.5 1.5 6.5 0 8M19 5.5c3 3 3 10 0 13" stroke="#ffd43b" strokeWidth="2" strokeLinecap="square" />
             </svg>
@@ -60,6 +68,48 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </span>
         </button>
         <PWAInstallButton />
+        <button
+          type="button"
+          aria-label="Buka menu sosial"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onOpenSocial();
+          }}
+          className="pixel-btn font-pixel flex cursor-pointer items-center gap-1.5 bg-[#2e1e47]/95 px-2.5 py-1.5 sm:py-2 text-[9px] sm:text-[10px] text-[#e5dbff] whitespace-nowrap shrink-0"
+        >
+          <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="#ffd43b" strokeWidth="2.2" aria-hidden="true">
+            <circle cx="9" cy="8" r="3" />
+            <path d="M3 19c0-3 2.7-5 6-5s6 2 6 5" strokeLinecap="square" />
+            <circle cx="17" cy="9" r="2.2" />
+            <path d="M16.5 14.5c2.5.4 4.5 2 4.5 4.5" strokeLinecap="square" />
+          </svg>
+          <span>SOSIAL</span>
+        </button>
+      </div>
+
+      {/* Standalone distinct EVENT button offset lower on the left-mid margin (zero overlap with title or standing ninja!) */}
+      <div className="pointer-events-auto fixed left-3 top-[300px] sm:left-5 sm:top-[224px] z-30">
+        <button
+          type="button"
+          aria-label="Buka menu event dan berita"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onOpenEvent();
+          }}
+          className="pixel-btn font-pixel flex cursor-pointer items-center gap-1.5 bg-[#3b1c2e]/95 px-2.5 py-1.5 sm:py-2 text-[9px] sm:text-[10px] text-[#ffe066] whitespace-nowrap shrink-0"
+        >
+          <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="#ffd43b" strokeWidth="2.1" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="16" />
+            <path d="M3 10h18M8 3v4M16 3v4" strokeLinecap="square" />
+          </svg>
+          <span>EVENT</span>
+          {hasActiveEvent && (
+            <span
+              className="inline-block h-2 w-2 rounded-full bg-[#63e6be]"
+              aria-hidden="true"
+            />
+          )}
+        </button>
       </div>
 
       {/* Top-right account trigger & carved Title/Trophy crest */}
@@ -70,21 +120,22 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             e.currentTarget.blur();
             onOpenAuth();
           }}
-          className="pixel-btn font-pixel flex cursor-pointer items-center gap-2 bg-[#2a213d]/95 px-3 py-2 text-[10px] text-[#ffe066] whitespace-nowrap shrink-0"
+          className="pixel-btn font-pixel flex cursor-pointer items-center gap-2 bg-[#2a213d]/95 px-3 py-1.5 sm:py-2 text-[10px] text-[#ffe066] whitespace-nowrap shrink-0"
         >
-          <span>{profile ? `@${profile.username}` : 'MASUK'}</span>
+          <span>{profile ? profile.username : 'MASUK'}</span>
         </button>
         {profile && (
           <TitleCrestBadge
             trophies={profile.trophies}
             isGameMaster={profile.isGameMaster}
+            specialTitle={profile.specialTitle}
             compact
           />
         )}
       </div>
 
       {/* Upper calm sky negative space: bespoke retro SVG title lockup */}
-      <div className="flex flex-col items-center gap-1.5 pt-24 sm:pt-2">
+      <div className="flex flex-col items-center gap-1.5 pt-32 sm:pt-2">
         <svg
           viewBox="0 0 420 116"
           className="w-[260px] sm:w-[370px] md:w-[410px] h-auto drop-shadow-[0_6px_0_rgba(12,7,20,0.9)]"
@@ -134,6 +185,23 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <span className="font-pixel tabular-nums text-[11px]">{bestScore}</span>
           </div>
         )}
+
+        {/* Small SHOP button right below the Title / High Score */}
+        <button
+          type="button"
+          aria-label="Buka toko skin"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onOpenShop();
+          }}
+          className="pointer-events-auto pixel-btn font-pixel mt-1 flex cursor-pointer items-center gap-1.5 bg-[#2a1d42]/95 px-3 py-1.5 text-[9px] text-[#ffe066] whitespace-nowrap shrink-0"
+        >
+          <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="#ffd43b" strokeWidth="2.1" aria-hidden="true">
+            <path d="M5 8h14l-1.2 12H6.2L5 8Z" />
+            <path d="M9 8V6a3 3 0 0 1 6 0v2" />
+          </svg>
+          <span>SHOP</span>
+        </button>
       </div>
 
       {/* Bottom mode selector, primary CTA, control hint & credit */}

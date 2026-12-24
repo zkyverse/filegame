@@ -25,15 +25,26 @@ service cloud.firestore {
     }
 
     // --- Validation Blueprints ---
+    function isGM() {
+      return isSignedIn() && request.auth.token.email == 'pandurizky377@gmail.com';
+    }
+
     function isValidUserPublic(data, uid) {
       return data.keys().hasAll(['uid', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'trophies', 'isGameMaster', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'trophies', 'isGameMaster', 'guildId', 'coins', 'crystals', 'snowflakes', 'ownedSkins', 'equippedSkin', 'specialTitle', 'createdAt', 'updatedAt']) &&
         data.uid is string && data.uid == uid &&
         isValidUsername(data.username) &&
         isValidUsernameLower(data.usernameLower) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 20 &&
         (!('trophies' in data) || (data.trophies is number && data.trophies >= 0 && data.trophies <= 1000000)) &&
-        (!('isGameMaster' in data) || (data.isGameMaster is bool && (data.isGameMaster == false || request.auth.token.email == 'pandurizky377@gmail.com'))) &&
+        (!('coins' in data) || (data.coins is number && data.coins >= 0 && data.coins <= 10000000)) &&
+        (!('crystals' in data) || (data.crystals is number && data.crystals >= 0 && data.crystals <= 10000000)) &&
+        (!('snowflakes' in data) || (data.snowflakes is number && data.snowflakes >= 0 && data.snowflakes <= 10000000)) &&
+        (!('ownedSkins' in data) || (data.ownedSkins is list && data.ownedSkins.size() <= 20)) &&
+        (!('equippedSkin' in data) || (data.equippedSkin is string && data.equippedSkin.size() <= 32)) &&
+        (!('specialTitle' in data) || data.specialTitle == null || data.specialTitle in ['vip', 'chairman', 'ceo']) &&
+        (!('isGameMaster' in data) || (data.isGameMaster is bool && (data.isGameMaster == false || isGM()))) &&
+        (!('guildId' in data) || data.guildId == null || (data.guildId is string && data.guildId.size() <= 128)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -129,14 +140,25 @@ service cloud.firestore {
       allow get: if isValidId(userId) && isSignedIn();
       allow create: if isValidId(userId) && isOwner(userId) &&
         isValidUserPublic(incoming(), userId) &&
+        (!('specialTitle' in incoming()) || incoming().specialTitle == null) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(userId) && isOwner(userId) &&
-        isValidUserPublic(incoming(), userId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['username', 'usernameLower', 'displayName', 'trophies', 'isGameMaster', 'updatedAt']);
+      allow update: if isValidId(userId) && (
+        (
+          isOwner(userId) &&
+          isValidUserPublic(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'usernameLower', 'displayName', 'trophies', 'isGameMaster', 'guildId', 'coins', 'crystals', 'snowflakes', 'ownedSkins', 'equippedSkin', 'updatedAt'])
+        ) ||
+        (
+          isGM() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['specialTitle', 'updatedAt']) &&
+          (incoming().specialTitle == null || incoming().specialTitle in ['vip', 'chairman', 'ceo']) &&
+          incoming().updatedAt == request.time
+        )
+      );
     }
 
     match /users/{userId}/private/account {
@@ -159,7 +181,7 @@ service cloud.firestore {
         incoming().createdAt == request.time;
     }
 
-    // --- Global Leaderboards (Public Read, One Personal Best per Player) ---
+    // --- Global Leaderboards (One Personal Best per Player + Owner Name/Title Sync) ---
     match /scores_classic/{scoreId} {
       allow get: if isValidId(scoreId);
       allow list: if resource.data.score >= 1;
@@ -167,8 +189,16 @@ service cloud.firestore {
       allow update: if isValidId(scoreId) && isSignedIn() &&
         existing().uid == request.auth.uid &&
         incoming().uid == existing().uid &&
-        isValidClassicScore(incoming()) &&
-        incoming().score > existing().score;
+        isValidClassicScore(incoming()) && (
+          incoming().score > existing().score ||
+          (
+            incoming().score == existing().score &&
+            incoming().height == existing().height &&
+            incoming().bestCombo == existing().bestCombo &&
+            incoming().biome == existing().biome &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['playerName', 'title', 'isGameMaster', 'createdAt'])
+          )
+        );
     }
 
     match /scores_rush/{scoreId} {
@@ -178,8 +208,210 @@ service cloud.firestore {
       allow update: if isValidId(scoreId) && isSignedIn() &&
         existing().uid == request.auth.uid &&
         incoming().uid == existing().uid &&
-        isValidRushScore(incoming()) &&
-        incoming().timeMs < existing().timeMs;
+        isValidRushScore(incoming()) && (
+          incoming().timeMs < existing().timeMs ||
+          (
+            incoming().timeMs == existing().timeMs &&
+            incoming().height == existing().height &&
+            incoming().bestCombo == existing().bestCombo &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['playerName', 'title', 'isGameMaster', 'createdAt'])
+          )
+        );
+    }
+
+    // --- Social: Friend Requests ---
+    match /friend_requests/{reqId} {
+      allow get: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow list: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().toUid is string &&
+        incoming().toUid != request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().fromName is string && incoming().fromName.size() >= 1 && incoming().fromName.size() <= 20 &&
+        incoming().toName is string && incoming().toName.size() >= 1 && incoming().toName.size() <= 20;
+      allow update: if isSignedIn() &&
+        existing().toUid == request.auth.uid &&
+        incoming().status in ['accepted', 'declined'] &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().toUid == existing().toUid;
+      allow delete: if isSignedIn() && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // --- Social: Friendships & Real-Time Private Chat ---
+    match /friendships/{pairId} {
+      allow get: if isSignedIn() && (request.auth.uid in resource.data.uids);
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.uids);
+      allow create: if isSignedIn() &&
+        incoming().uids is list && incoming().uids.size() == 2 &&
+        (request.auth.uid in incoming().uids);
+      allow update: if isSignedIn() &&
+        (request.auth.uid in existing().uids) &&
+        incoming().uids == existing().uids;
+      allow delete: if isSignedIn() && (request.auth.uid in existing().uids);
+    }
+
+    match /friend_chats/{pairId}/messages/{msgId} {
+      function isFriendPairMember() {
+        return isSignedIn() && (request.auth.uid in get(/databases/$(database)/documents/friendships/$(pairId)).data.uids);
+      }
+      allow get, list: if isFriendPairMember();
+      allow create: if isFriendPairMember() &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 20 &&
+        incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 300;
+      allow delete: if isFriendPairMember();
+    }
+
+    // --- Guilds, Roster, Chat & Logo ---
+    match /guilds/{guildId} {
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(guildId) && isSignedIn() &&
+        incoming().guildId == guildId &&
+        incoming().leaderUid == request.auth.uid &&
+        incoming().name is string && incoming().name.size() >= 3 && incoming().name.size() <= 24 &&
+        incoming().tag is string && incoming().tag.size() >= 2 && incoming().tag.size() <= 6 &&
+        (!('tagNumber' in incoming()) || (incoming().tagNumber is number && incoming().tagNumber >= 1 && incoming().tagNumber <= 999999)) &&
+        incoming().description is string && incoming().description.size() <= 120 &&
+        (!('logoDataUrl' in incoming()) || incoming().logoDataUrl == null || (incoming().logoDataUrl is string && incoming().logoDataUrl.size() <= 45000)) &&
+        incoming().memberUids is list && incoming().memberUids.size() == 1 && (request.auth.uid in incoming().memberUids) &&
+        incoming().memberCount == 1 &&
+        incoming().exp == 0 &&
+        incoming().level == 1;
+
+      allow update: if isValidId(guildId) && isSignedIn() && (
+        // 1. Join guild
+        (
+          !(request.auth.uid in existing().memberUids) &&
+          (request.auth.uid in incoming().memberUids) &&
+          existing().memberCount < 25 &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'updatedAt'])
+        ) ||
+        // 2. Non-leader leave guild
+        (
+          (request.auth.uid in existing().memberUids) &&
+          existing().leaderUid != request.auth.uid &&
+          !(request.auth.uid in incoming().memberUids) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'coLeaderUids', 'memberCount', 'updatedAt'])
+        ) ||
+        // 3. Leader / Co-leader manage logo, description, or members
+        (
+          (request.auth.uid == existing().leaderUid || request.auth.uid in existing().coLeaderUids) &&
+          (!('logoDataUrl' in incoming()) || incoming().logoDataUrl == null || (incoming().logoDataUrl is string && incoming().logoDataUrl.size() <= 45000)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['logoDataUrl', 'description', 'coLeaderUids', 'memberUids', 'memberCount', 'updatedAt'])
+        ) ||
+        // 4. Guild War EXP / win-loss record increment
+        (
+          incoming().exp is number && incoming().exp >= existing().exp && incoming().exp <= existing().exp + 150 &&
+          incoming().wins is number && incoming().wins >= existing().wins && incoming().wins <= existing().wins + 1 &&
+          incoming().losses is number && incoming().losses >= existing().losses && incoming().losses <= existing().losses + 1 &&
+          incoming().level is number && incoming().level >= existing().level && incoming().level <= 99 &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['exp', 'level', 'wins', 'losses', 'updatedAt'])
+        )
+      );
+
+      allow delete: if isValidId(guildId) && isSignedIn() &&
+        existing().leaderUid == request.auth.uid &&
+        existing().memberCount <= 1;
+
+      match /members/{memberUid} {
+        function parentGuild() {
+          return get(/databases/$(database)/documents/guilds/$(guildId)).data;
+        }
+        allow get, list: if isSignedIn();
+        allow create: if isValidId(memberUid) && isSignedIn() && isOwner(memberUid) &&
+          incoming().uid == memberUid &&
+          incoming().role in ['leader', 'co_leader', 'member'];
+        allow update: if isValidId(memberUid) && isSignedIn() && (
+          isOwner(memberUid) ||
+          request.auth.uid == parentGuild().leaderUid ||
+          request.auth.uid in parentGuild().coLeaderUids
+        );
+        allow delete: if isValidId(memberUid) && isSignedIn() && (
+          isOwner(memberUid) ||
+          request.auth.uid == parentGuild().leaderUid ||
+          request.auth.uid in parentGuild().coLeaderUids
+        );
+      }
+
+      match /messages/{msgId} {
+        function isGuildMember() {
+          return isSignedIn() && (request.auth.uid in get(/databases/$(database)/documents/guilds/$(guildId)).data.memberUids);
+        }
+        allow get, list: if isGuildMember();
+        allow create: if isGuildMember() &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 20 &&
+          incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 300;
+        allow delete: if isGuildMember();
+      }
+    }
+
+    // --- Atomic Sequential Guild Tag Counter ---
+    match /counters/{counterId} {
+      allow get: if isSignedIn() && counterId == 'guilds';
+      allow create: if isSignedIn() && counterId == 'guilds' &&
+        incoming().keys().hasOnly(['nextNumber', 'updatedAt']) &&
+        incoming().nextNumber is number && incoming().nextNumber >= 1 && incoming().nextNumber <= 999999;
+      allow update: if isSignedIn() && counterId == 'guilds' &&
+        incoming().keys().hasOnly(['nextNumber', 'updatedAt']) &&
+        incoming().nextNumber is number &&
+        incoming().nextNumber > existing().nextNumber &&
+        incoming().nextNumber <= 999999;
+    }
+
+    // --- GM-Locked Global Events (Coin Rain, Snow Theme) ---
+    match /global_config/{configId} {
+      allow get: if configId == 'events';
+      allow create, update: if isGM() && configId == 'events' &&
+        incoming().keys().hasOnly(['coinRainEnabled', 'coinRainUntilMs', 'snowEnabled', 'snowUntilMs', 'updatedAt']) &&
+        incoming().coinRainEnabled is bool &&
+        incoming().snowEnabled is bool &&
+        (incoming().coinRainUntilMs == null || incoming().coinRainUntilMs is number) &&
+        (incoming().snowUntilMs == null || incoming().snowUntilMs is number);
+    }
+
+    // --- GM-Locked News Broadcasts (with optional gallery photo & auto expiry) ---
+    match /news/{newsId} {
+      allow get, list: if true;
+      allow create, update: if isGM() &&
+        incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80 &&
+        incoming().body is string && incoming().body.size() >= 1 && incoming().body.size() <= 600 &&
+        (!('imageDataUrl' in incoming()) || incoming().imageDataUrl == null || (incoming().imageDataUrl is string && incoming().imageDataUrl.size() <= 46000)) &&
+        incoming().expiresAtMs is number &&
+        incoming().authorName == 'Game Master';
+      allow delete: if isGM();
+    }
+
+    // --- GM-Locked Special Cosmetic Titles Registry (V.I.P, Chairman, CEO) ---
+    match /special_titles/{targetUid} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isGM() &&
+        incoming().uid == targetUid &&
+        incoming().username is string && incoming().username.size() >= 1 && incoming().username.size() <= 20 &&
+        incoming().title in ['vip', 'chairman', 'ceo'];
+      allow delete: if isGM();
+    }
+
+    // --- Guild Wars (Best of 3 Representatives, Score 3-0 / 2-1, Guild EXP) ---
+    match /guild_wars/{warId} {
+      function isParticipantGuildMember(data) {
+        return isSignedIn() && (
+          (request.auth.uid in get(/databases/$(database)/documents/guilds/$(data.guildAId)).data.memberUids) ||
+          (request.auth.uid in get(/databases/$(database)/documents/guilds/$(data.guildBId)).data.memberUids)
+        );
+      }
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() &&
+        incoming().guildAId != incoming().guildBId &&
+        incoming().status == 'pending' &&
+        incoming().expAwarded == false &&
+        incoming().createdByUid == request.auth.uid &&
+        (request.auth.uid in get(/databases/$(database)/documents/guilds/$(incoming().guildAId)).data.memberUids);
+      allow update: if isParticipantGuildMember(existing()) &&
+        incoming().guildAId == existing().guildAId &&
+        incoming().guildBId == existing().guildBId &&
+        incoming().status in ['pending', 'active', 'finished', 'declined'];
     }
 
     // --- Duel Kembar Multiplayer Rooms ---

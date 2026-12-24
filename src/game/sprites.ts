@@ -1,4 +1,5 @@
 import { BiomeId, BranchStyle, Side } from './types';
+import { NinjaSkinId, getNinjaSkin } from './skins';
 
 export interface BiomePalette {
   skyTop: string;
@@ -477,7 +478,125 @@ export function drawTimeBonusPickup(
 }
 
 /**
- * Draws the crisp retro pixel-art ninja with katana, headband, and high-contrast rim highlight.
+ * Draws a crisp retro pixel-art snowflake pickup (Snow Event currency).
+ */
+export function drawSnowflakePickup(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  time: number
+): void {
+  const bob = Math.round(Math.sin(time * 4.5 + y * 0.05) * 2);
+  const cx = Math.round(x);
+  const cy = Math.round(y + bob);
+
+  // Soft icy glow
+  ctx.fillStyle = 'rgba(165, 243, 252, 0.25)';
+  ctx.fillRect(cx - 8, cy - 8, 16, 16);
+
+  // Dark contrast outline cross
+  px(ctx, cx - 2, cy - 7, 4, 14, '#0c2238');
+  px(ctx, cx - 7, cy - 2, 14, 4, '#0c2238');
+  px(ctx, cx - 5, cy - 5, 10, 10, '#0c2238');
+
+  // Crystal arms
+  px(ctx, cx - 1, cy - 6, 2, 12, '#74c0fc');
+  px(ctx, cx - 6, cy - 1, 12, 2, '#74c0fc');
+  px(ctx, cx - 4, cy - 4, 2, 2, '#d0ebff');
+  px(ctx, cx + 2, cy - 4, 2, 2, '#d0ebff');
+  px(ctx, cx - 4, cy + 2, 2, 2, '#d0ebff');
+  px(ctx, cx + 2, cy + 2, 2, 2, '#d0ebff');
+  px(ctx, cx - 2, cy - 2, 4, 4, '#ffffff');
+}
+
+/**
+ * Lightweight pixel snowfall overlay capped at 28 simple rects for silky mobile FPS.
+ */
+export function drawSnowfall(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  time: number
+): void {
+  // Subtle crisp winter frost wash
+  ctx.fillStyle = 'rgba(208, 235, 255, 0.06)';
+  ctx.fillRect(0, 0, w, h);
+
+  const count = 28;
+  for (let i = 0; i < count; i++) {
+    const speedY = 18 + (i % 5) * 6;
+    const speedX = -6 + (i % 3) * 4;
+    const sz = i % 4 === 0 ? 3 : 2;
+    const baseX = (i * 53 + 17) % w;
+    const baseY = (i * 37 + 11) % h;
+    const sway = Math.sin(time * 1.8 + i * 0.9) * 8;
+    const fx = ((baseX + time * speedX + sway) % w + w) % w;
+    const fy = ((baseY + time * speedY) % h + h) % h;
+    ctx.fillStyle = i % 3 === 0 ? '#ffffff' : '#d0ebff';
+    ctx.fillRect(Math.round(fx), Math.round(fy), sz, sz);
+  }
+}
+
+/**
+ * Draws special headgear ornaments (Santa reindeer antlers, dragon horns, Shogun crown).
+ */
+function drawSkinHeadgear(
+  ctx: CanvasRenderingContext2D,
+  feature: 'antlers' | 'dragon' | 'celestial' | undefined,
+  offsetY: number,
+  outline: string,
+  flashWhite: boolean,
+  time: number
+): void {
+  if (!feature || flashWhite) return;
+
+  if (feature === 'antlers') {
+    // Festive Santa white pom-pom trim over headband
+    px(ctx, -7, -11 + offsetY, 14, 2, '#f8f9fa');
+    px(ctx, -5, -13 + offsetY, 10, 2, '#c92a2a');
+    px(ctx, -2, -15 + offsetY, 4, 2, '#f8f9fa');
+
+    // Left reindeer antler (tanduk rusa)
+    px(ctx, -9, -18 + offsetY, 4, 8, outline);
+    px(ctx, -8, -17 + offsetY, 2, 7, '#a66b3c');
+    px(ctx, -12, -17 + offsetY, 4, 3, outline);
+    px(ctx, -11, -16 + offsetY, 3, 2, '#d49a6a');
+    px(ctx, -10, -21 + offsetY, 3, 4, outline);
+    px(ctx, -9, -20 + offsetY, 1, 3, '#e8bc8e');
+
+    // Right reindeer antler (tanduk rusa)
+    px(ctx, 5, -18 + offsetY, 4, 8, outline);
+    px(ctx, 6, -17 + offsetY, 2, 7, '#a66b3c');
+    px(ctx, 8, -17 + offsetY, 4, 3, outline);
+    px(ctx, 8, -16 + offsetY, 3, 2, '#d49a6a');
+    px(ctx, 7, -21 + offsetY, 3, 4, outline);
+    px(ctx, 8, -20 + offsetY, 1, 3, '#e8bc8e');
+  } else if (feature === 'dragon') {
+    // Fiery crimson/gold dragon horns
+    px(ctx, -8, -15 + offsetY, 3, 5, outline);
+    px(ctx, -7, -14 + offsetY, 2, 4, '#ff922b');
+    px(ctx, -9, -17 + offsetY, 2, 3, '#ffd43b');
+    px(ctx, 5, -15 + offsetY, 3, 5, outline);
+    px(ctx, 5, -14 + offsetY, 2, 4, '#ff922b');
+    px(ctx, 7, -17 + offsetY, 2, 3, '#ffd43b');
+  } else if (feature === 'celestial') {
+    // Subtle shimmering golden celestial aura
+    const pulse = 0.16 + 0.08 * Math.sin(time * 5);
+    ctx.fillStyle = `rgba(255, 212, 59, ${pulse.toFixed(2)})`;
+    ctx.fillRect(-11, -18 + offsetY, 22, 36);
+
+    // Golden Shogun crescent crown (kuwagata)
+    px(ctx, -9, -16 + offsetY, 18, 3, outline);
+    px(ctx, -8, -15 + offsetY, 16, 2, '#ffd43b');
+    px(ctx, -10, -19 + offsetY, 3, 5, '#f59f00');
+    px(ctx, 7, -19 + offsetY, 3, 5, '#f59f00');
+    px(ctx, -2, -20 + offsetY, 4, 6, '#fff9db');
+    px(ctx, -1, -18 + offsetY, 2, 3, '#ff6b6b');
+  }
+}
+
+/**
+ * Draws the crisp retro pixel-art ninja with katana, headband, high-contrast rim highlight, and custom skins.
  */
 export function drawNinjaSprite(
   ctx: CanvasRenderingContext2D,
@@ -487,10 +606,14 @@ export function drawNinjaSprite(
   scaleX: number,
   scaleY: number,
   rotation: number,
-  pose: 'cling' | 'leap' | 'ko',
+  pose: 'idle' | 'cling' | 'leap' | 'ko',
   flashWhite: boolean,
-  time: number
+  time: number,
+  skinId: NinjaSkinId = 'default'
 ): void {
+  const skinDef = getNinjaSkin(skinId);
+  const p = skinDef.palette;
+
   ctx.save();
   ctx.translate(Math.round(x), Math.round(y));
   if (rotation !== 0) ctx.rotate(rotation);
@@ -499,32 +622,97 @@ export function drawNinjaSprite(
   ctx.scale(flipX * scaleX * 1.12, scaleY * 1.12);
 
   const outline = flashWhite ? '#ffffff' : '#0b0812';
-  const suitDark = flashWhite ? '#ffffff' : '#181e30';
-  const suitMid = flashWhite ? '#ffffff' : '#2f3d5c';
-  const suitRim = flashWhite ? '#ffffff' : '#6580ab';
-  const skin = flashWhite ? '#ffffff' : '#f2c39d';
-  const eye = flashWhite ? '#ffffff' : '#120a14';
-  const red = flashWhite ? '#ffffff' : '#e03131';
-  const redLight = flashWhite ? '#ffffff' : '#ff6b6b';
-  const steel = flashWhite ? '#ffffff' : '#dce5f0';
+  const suitDark = flashWhite ? '#ffffff' : p.suitDark;
+  const suitMid = flashWhite ? '#ffffff' : p.suitMid;
+  const suitRim = flashWhite ? '#ffffff' : p.suitRim;
+  const skin = flashWhite ? '#ffffff' : p.skin;
+  const eye = flashWhite ? '#ffffff' : p.eye;
+  const band = flashWhite ? '#ffffff' : p.band;
+  const bandLight = flashWhite ? '#ffffff' : p.bandLight;
+  const belt = flashWhite ? '#ffffff' : p.belt;
+  const steel = flashWhite ? '#ffffff' : p.steel;
+  const trim = flashWhite ? '#ffffff' : p.trim;
+  const boots = flashWhite ? '#ffffff' : p.boots;
 
-  const breath = pose === 'cling' ? (Math.sin(time * 6) > 0.4 ? -1 : 0) : 0;
+  const breath =
+    pose === 'cling'
+      ? Math.sin(time * 6) > 0.4
+        ? -1
+        : 0
+      : pose === 'idle'
+        ? Math.sin(time * 3.5) > 0.4
+          ? -1
+          : 0
+        : 0;
 
-  if (pose === 'ko') {
+  if (pose === 'idle') {
+    // Upright heroic lobby stance (feet planted straight on ground, NOT gripping trunk)
+    px(ctx, -10, -15 + breath, 4, 3, trim);
+    px(ctx, -9, -12 + breath, 3, 6, steel);
+    px(ctx, -7, -6 + breath, 3, 5, steel);
+
+    drawSkinHeadgear(ctx, skinDef.specialFeature, breath, outline, flashWhite, time);
+
+    // Outer head & torso silhouette
+    px(ctx, -8, -12 + breath, 16, 13, outline);
+    px(ctx, -7, 0 + breath, 14, 11, outline);
+
+    // Head hood & crisp rim light
+    px(ctx, -6, -10 + breath, 12, 9, suitDark);
+    px(ctx, -6, -10 + breath, 3, 8, suitRim);
+
+    // Headband
+    px(ctx, -7, -7 + breath, 14, 3, band);
+    px(ctx, -6, -7 + breath, 7, 1, bandLight);
+
+    // Calm focused shinobi eyes
+    px(ctx, -3, -4 + breath, 8, 3, skin);
+    px(ctx, -1, -3 + breath, 2, 2, eye);
+    px(ctx, 2, -3 + breath, 2, 2, eye);
+
+    // Upright torso & sash belt
+    px(ctx, -5, 1 + breath, 10, 9, suitMid);
+    px(ctx, -5, 1 + breath, 2, 8, suitRim);
+    px(ctx, -5, 6 + breath, 10, 2, belt);
+    if (skinDef.id === 'natal2026' && !flashWhite) {
+      px(ctx, -1, 6 + breath, 2, 2, '#ffd43b'); // Santa buckle
+      px(ctx, -5, 1 + breath, 10, 2, '#f8f9fa'); // Fur collar
+    }
+
+    // Relaxed arms straight down at sides
+    px(ctx, -8, 1 + breath, 3, 8, outline);
+    px(ctx, -7, 2 + breath, 2, 5, suitMid);
+    px(ctx, -7, 7 + breath, 2, 2, skin);
+
+    px(ctx, 5, 1 + breath, 3, 8, outline);
+    px(ctx, 5, 2 + breath, 2, 5, suitMid);
+    px(ctx, 5, 7 + breath, 2, 2, skin);
+
+    // Both legs standing straight and planted firmly on the grass
+    px(ctx, -6, 10, 5, 7, outline);
+    px(ctx, -5, 10, 3, 5, suitDark);
+    px(ctx, -5, 15, 4, 2, boots);
+
+    px(ctx, 1, 10, 5, 7, outline);
+    px(ctx, 2, 10, 3, 5, suitDark);
+    px(ctx, 2, 15, 4, 2, boots);
+  } else if (pose === 'ko') {
+    drawSkinHeadgear(ctx, skinDef.specialFeature, 0, outline, flashWhite, time);
     px(ctx, -9, -12, 18, 22, outline);
     px(ctx, -7, -10, 14, 10, suitDark);
-    px(ctx, -6, -6, 12, 4, red);
+    px(ctx, -6, -6, 12, 4, band);
     px(ctx, -4, -5, 8, 3, skin);
     px(ctx, -2, -4, 1, 1, eye);
     px(ctx, 1, -4, 1, 1, eye);
     px(ctx, -7, 0, 14, 8, suitMid);
-    px(ctx, -5, 2, 10, 2, red);
+    px(ctx, -5, 2, 10, 2, belt);
     px(ctx, -9, 7, 5, 5, suitDark);
     px(ctx, 4, 7, 5, 5, suitDark);
   } else if (pose === 'leap') {
+    drawSkinHeadgear(ctx, skinDef.specialFeature, 1, outline, flashWhite, time);
     px(ctx, -10, -11, 20, 21, outline);
     px(ctx, -8, -9, 15, 11, suitDark);
-    px(ctx, -7, -5, 13, 3, red);
+    px(ctx, -7, -5, 13, 3, band);
     px(ctx, -4, -4, 9, 3, skin);
     px(ctx, 1, -3, 2, 2, eye);
     px(ctx, -8, 1, 14, 7, suitMid);
@@ -535,9 +723,11 @@ export function drawNinjaSprite(
     px(ctx, 1, 5, 7, 5, suitDark);
   } else {
     // Katana hilt diagonal on back
-    px(ctx, -11, -15 + breath, 4, 3, '#d4a359');
+    px(ctx, -11, -15 + breath, 4, 3, trim);
     px(ctx, -10, -12 + breath, 3, 5, steel);
     px(ctx, -8, -7 + breath, 3, 4, steel);
+
+    drawSkinHeadgear(ctx, skinDef.specialFeature, breath, outline, flashWhite, time);
 
     // Outer silhouette
     px(ctx, -8, -12 + breath, 16, 13, outline);
@@ -547,9 +737,9 @@ export function drawNinjaSprite(
     px(ctx, -6, -10 + breath, 12, 9, suitDark);
     px(ctx, -6, -10 + breath, 3, 8, suitRim);
 
-    // Crimson headband
-    px(ctx, -7, -7 + breath, 14, 3, red);
-    px(ctx, -6, -7 + breath, 7, 1, redLight);
+    // Headband
+    px(ctx, -7, -7 + breath, 14, 3, band);
+    px(ctx, -6, -7 + breath, 7, 1, bandLight);
 
     // Focused shinobi eyes facing trunk
     px(ctx, -2, -4 + breath, 8, 3, skin);
@@ -559,7 +749,11 @@ export function drawNinjaSprite(
     // Torso & belt
     px(ctx, -6, 1 + breath, 12, 8, suitMid);
     px(ctx, -6, 1 + breath, 3, 7, suitRim);
-    px(ctx, -6, 5 + breath, 12, 2, red);
+    px(ctx, -6, 5 + breath, 12, 2, belt);
+    if (skinDef.id === 'natal2026' && !flashWhite) {
+      px(ctx, -1, 5 + breath, 2, 2, '#ffd43b');
+      px(ctx, -6, 1 + breath, 12, 2, '#f8f9fa');
+    }
 
     // Gripping arms on trunk
     px(ctx, 5, -1 + breath, 7, 4, outline);
@@ -569,11 +763,11 @@ export function drawNinjaSprite(
     // Tucked gripping legs
     px(ctx, -3, 8, 12, 5, outline);
     px(ctx, -1, 9, 9, 3, suitDark);
-    px(ctx, 6, 9, 3, 3, '#e2e8f0');
+    px(ctx, 6, 9, 3, 3, boots);
 
     px(ctx, -8, 9, 7, 7, outline);
     px(ctx, -6, 10, 4, 5, suitDark);
-    px(ctx, -4, 14, 4, 2, '#e2e8f0');
+    px(ctx, -4, 14, 4, 2, boots);
   }
 
   ctx.restore();

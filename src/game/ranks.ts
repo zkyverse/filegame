@@ -9,7 +9,14 @@ export type TitleTierId =
   | 'crimson'
   | 'amethyst'
   | 'shogun'
+  | 'vip'
+  | 'chairman'
+  | 'ceo'
   | 'gamemaster';
+
+export type SpecialTitleId = 'vip' | 'chairman' | 'ceo';
+
+export const SPECIAL_TITLE_IDS: SpecialTitleId[] = ['vip', 'chairman', 'ceo'];
 
 export interface TitleRankInfo {
   id: TitleTierId;
@@ -21,6 +28,7 @@ export interface TitleRankInfo {
   accent: string;
   glow: string;
   isGameMaster: boolean;
+  isSpecialTitle?: boolean;
 }
 
 export const TITLE_TIERS: TitleRankInfo[] = [
@@ -92,6 +100,45 @@ export const TITLE_TIERS: TitleRankInfo[] = [
   },
 ];
 
+export const SPECIAL_TITLE_RANKS: Record<SpecialTitleId, TitleRankInfo> = {
+  vip: {
+    id: 'vip',
+    label: 'V.I.P',
+    minTrophies: 0,
+    maxTrophies: null,
+    primary: '#20c997',
+    secondary: '#0b2e26',
+    accent: '#ffe066',
+    glow: 'rgba(32, 201, 151, 0.52)',
+    isGameMaster: false,
+    isSpecialTitle: true,
+  },
+  chairman: {
+    id: 'chairman',
+    label: 'Chairman',
+    minTrophies: 0,
+    maxTrophies: null,
+    primary: '#339af0',
+    secondary: '#0d2240',
+    accent: '#e7f5ff',
+    glow: 'rgba(51, 154, 240, 0.54)',
+    isGameMaster: false,
+    isSpecialTitle: true,
+  },
+  ceo: {
+    id: 'ceo',
+    label: 'CEO',
+    minTrophies: 0,
+    maxTrophies: null,
+    primary: '#f03e3e',
+    secondary: '#2e0d1a',
+    accent: '#ffd43b',
+    glow: 'rgba(240, 62, 62, 0.56)',
+    isGameMaster: false,
+    isSpecialTitle: true,
+  },
+};
+
 export const GAME_MASTER_RANK: TitleRankInfo = {
   id: 'gamemaster',
   label: 'Game Master',
@@ -104,14 +151,25 @@ export const GAME_MASTER_RANK: TitleRankInfo = {
   isGameMaster: true,
 };
 
+export function isValidSpecialTitle(raw: unknown): raw is SpecialTitleId {
+  return raw === 'vip' || raw === 'chairman' || raw === 'ceo';
+}
+
 export function isGameMasterAccount(email?: string | null, flag?: boolean): boolean {
   if (flag === true) return true;
   if (!email) return false;
   return email.trim().toLowerCase() === GAME_MASTER_EMAIL;
 }
 
-export function getTitleRank(trophies: number, isGameMaster = false): TitleRankInfo {
+export function getTitleRank(
+  trophies: number,
+  isGameMaster = false,
+  specialTitle?: SpecialTitleId | null
+): TitleRankInfo {
   if (isGameMaster) return GAME_MASTER_RANK;
+  if (specialTitle && isValidSpecialTitle(specialTitle)) {
+    return SPECIAL_TITLE_RANKS[specialTitle];
+  }
   const safe = Math.max(0, Math.floor(Number.isFinite(trophies) ? trophies : 0));
   for (let i = TITLE_TIERS.length - 1; i >= 0; i--) {
     if (safe >= TITLE_TIERS[i].minTrophies) {

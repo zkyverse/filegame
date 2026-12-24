@@ -8,6 +8,7 @@ import {
   tickComboTimer,
 } from '../game/logic';
 import { DUEL_LOSS_TROPHIES, DUEL_WIN_TROPHIES } from '../game/ranks';
+import { getNinjaSkin } from '../game/skins';
 import {
   BIOME_PALETTES,
   drawBranch,
@@ -18,12 +19,15 @@ import {
   drawNinjaSprite,
   drawPixelArrow,
   drawRetroBackground,
+  drawSnowfall,
+  drawSnowflakePickup,
   drawSummitBanner,
   drawTrunkSegment,
 } from '../game/sprites';
 import { loadMuted } from '../game/storage';
 import { CoreGameState, DUEL_STUN_SECONDS, Side, formatRaceTime } from '../game/types';
 import { PlayerProfile, awardDuelTrophies } from '../services/authService';
+import { addWalletCurrency } from '../services/economyService';
 import {
   DuelPlayerData,
   DuelRoomData,
@@ -38,7 +42,12 @@ import {
 interface DuelArenaProps {
   room: DuelRoomData;
   profile: PlayerProfile;
+  coinMultiplier?: 1 | 2 | 3;
+  snowActive?: boolean;
   onTrophiesUpdated: (nextTrophies: number) => void;
+  onWalletUpdated?: (wallet: { coins: number; crystals: number; snowflakes: number }) => void;
+  onDuelComplete?: (winnerUid: string, room: DuelRoomData) => void;
+  warLabel?: string;
   onLeave: () => void;
 }
 
@@ -127,11 +136,22 @@ function createLaneVisual(): LaneVisual {
 export const DuelArena: React.FC<DuelArenaProps> = ({
   room: initialRoom,
   profile,
+  coinMultiplier = 1,
+  snowActive = false,
   onTrophiesUpdated,
+  onWalletUpdated,
+  onDuelComplete,
+  warLabel,
   onLeave,
 }) => {
   const myUid = profile.uid;
   const myName = profile.username;
+  const mySkinRef = useRef(profile.equippedSkin ?? 'default');
+  mySkinRef.current = profile.equippedSkin ?? 'default';
+  const coinMultRef = useRef<1 | 2 | 3>(coinMultiplier);
+  coinMultRef.current = coinMultiplier;
+  const snowActiveRef = useRef(snowActive);
+  snowActiveRef.current = snowActive;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<RetroAudioEngine | null>(null);
@@ -144,6 +164,7 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
     initialRoom.hostUid === myUid ? initialRoom.guestName || 'Lawan' : initialRoom.hostName
   );
   const [isStunned, setIsStunned] = useState(false);
+  const [isOppStunned, setIsOppStunned] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [trophyDelta, setTrophyDelta] = useState<number | null>(null);
 
@@ -151,7 +172,14 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
   const roomRef = useRef<DuelRoomData>(initialRoom);
   const localRngRef = useRef<() => number>(createSeededRng(initialRoom.seed));
   const localStateRef = useRef<CoreGameState>(
-    createInitialGameState('playing', localRngRef.current, 'duel', initialRoom.summitHeight)
+    createInitialGameState(
+      'playing',
+      localRngRef.current,
+      'duel',
+      initialRoom.summitHeight,
+      coinMultiplier,
+      snowActive
+    )
   );
   const oppTreeRef = useRef(
     (() => {
@@ -172,12 +200,22 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
   const myNameRef = useRef(myName);
   myNameRef.current = myName;
 
-  const oppDataRef = useRef<{ height: number; side: Side; stunUntilMs: number; name: string }>({
+  const oppDataRef = useRef<{
+    height: number;
+    side: Side;
+    stunUntilMs: number;
+    hits: number;
+    name: string;
+  }>({
     height: 0,
     side: 'left',
     stunUntilMs: 0,
+    hits: 0,
     name: oppName,
   });
+  const oppInitializedRef = useRef(false);
+  const oppLocalStunRef = useRef(0);
+  const duelCompleteCalledRef = useRef(false);
 
   // Lane visual juice state matching solo modes (scarf, hop arc, squash-stretch, afterimages, particles)
   const myVisRef = useRef<LaneVisual>(createLaneVisual());
@@ -325,19 +363,32 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       for (const p of players) {
         if (p.uid !== myUid) {
           const prev = oppDataRef.current;
-          if (p.height > prev.height) {
+          const incomingHits = Number(p.hits || 0);
+          if (oppInitializedRef.current && p.height > prev.height) {
             triggerLaneHop(0, oppVisRef.current, prev.side, p.side, p.height);
           }
-          if (p.stunUntilMs > Date.now() && prev.stunUntilMs <= Date.now()) {
+          // Trigger dizzy stars using monotonic hits counter (zero clock-skew bugs across phones!)
+          if (oppInitializedRef.current && incomingHits > prev.hits) {
             const cx = Math.round(virtualWRef.current / 2);
             const hitX = cx + (p.side === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X);
-            oppVisRef.current.hitFlash = 0.09;
-            spawnBurst(0, hitX, LANE_PLAYER_Y - SEG_H + 8, 16, ['#7a4d32', '#ff6b6b', '#ffe58f'], 135);
+            oppVisRef.current.hitFlash = 0.1;
+            oppLocalStunRef.current = DUEL_STUN_SECONDS;
+            setIsOppStunned(true);
+            spawnBurst(0, hitX, LANE_PLAYER_Y - SEG_H + 8, 20, ['#7a4d32', '#3d2217', '#ff6b6b', '#ffe58f'], 150);
+            spawnFloatText(0, hitX, LANE_PLAYER_Y - 26, 'PUSING!', '#ff8787');
+          } else if (!oppInitializedRef.current && p.stunUntilMs > Date.now()) {
+            oppLocalStunRef.current = Math.min(
+              DUEL_STUN_SECONDS,
+              Math.max(0.25, (p.stunUntilMs - Date.now()) / 1000)
+            );
+            setIsOppStunned(true);
           }
+          oppInitializedRef.current = true;
           oppDataRef.current = {
             height: p.height,
             side: p.side,
             stunUntilMs: p.stunUntilMs,
+            hits: incomingHits,
             name: p.name,
           };
           setOppHeight(p.height);
@@ -352,11 +403,16 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
     };
   }, [initialRoom.roomId, myUid]);
 
-  // Settle Duel Kembar trophies (+20 win / -10 loss, min 0) EXACTLY ONCE when room finishes!
+  // Settle Duel Kembar trophies (+20 win / -10 loss, min 0) and optional Guild War result EXACTLY ONCE!
   useEffect(() => {
     if (room.status !== 'finished' || !room.winnerUid || trophySettledRef.current) return;
     if (forfeitedRef.current) return; // forfeit already settled before leaving
     trophySettledRef.current = true;
+
+    if (onDuelComplete && !duelCompleteCalledRef.current) {
+      duelCompleteCalledRef.current = true;
+      onDuelComplete(room.winnerUid, room);
+    }
 
     const storageKey = `kage_duel_settled_${room.roomId}_${myUid}`;
     try {
@@ -378,7 +434,16 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
     void awardDuelTrophies(profile, won).then((nextTrophies) => {
       onTrophiesUpdated(nextTrophies);
     });
-  }, [room.status, room.winnerUid, room.roomId, myUid, onTrophiesUpdated, profile]);
+
+    const st = localStateRef.current;
+    void addWalletCurrency(profile, {
+      coins: st.coins,
+      crystals: won ? 3 : 0,
+      snowflakes: st.snowflakes,
+    }).then((nextWallet) => {
+      onWalletUpdated?.(nextWallet);
+    });
+  }, [room, myUid, onTrophiesUpdated, onWalletUpdated, onDuelComplete, profile]);
 
   // Countdown tick synced to room.startedAtMs
   useEffect(() => {
@@ -435,6 +500,10 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       const opponentUid = r.hostUid === myUid ? r.guestUid : r.hostUid;
       if (opponentUid) {
         await declareDuelWinner(r.roomId, opponentUid);
+        if (onDuelComplete && !duelCompleteCalledRef.current) {
+          duelCompleteCalledRef.current = true;
+          onDuelComplete(opponentUid, { ...r, status: 'finished', winnerUid: opponentUid });
+        }
         const nextTrophies = await awardDuelTrophies(profile, false);
         onTrophiesUpdated(nextTrophies);
       } else {
@@ -456,7 +525,13 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
     if (st.phase !== 'playing' || st.stunRemaining > 0) return;
 
     const prevSide = st.playerSide;
-    const result = attemptClimb(st, side, localRngRef.current);
+    const result = attemptClimb(
+      st,
+      side,
+      localRngRef.current,
+      coinMultRef.current,
+      snowActiveRef.current
+    );
     const cx = Math.round(virtualWRef.current / 2);
 
     if (result.stunned) {
@@ -484,6 +559,13 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       const coinX = cx + (side === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X);
       spawnBurst(1, coinX, LANE_PLAYER_Y - 10, 12, ['#ffd43b', '#fff9db', '#f59f00'], 105);
       spawnFloatText(1, coinX, LANE_PLAYER_Y - 20, '+5', '#ffe066');
+      audioRef.current?.playCoin();
+    }
+
+    if (result.collectedSnowflake) {
+      const snowX = cx + (side === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X);
+      spawnBurst(1, snowX, LANE_PLAYER_Y - 10, 12, ['#d0ebff', '#74c0fc', '#ffffff'], 100);
+      spawnFloatText(1, snowX, LANE_PLAYER_Y - 24, '❄+1', '#a5d8ff');
       audioRef.current?.playCoin();
     }
 
@@ -668,6 +750,10 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
           const coinX = cx + (seg.coin === 'left' ? -PLAYER_OFFSET_X - 2 : PLAYER_OFFSET_X + 2);
           drawGoldCoin(octx, coinX, segY + SEG_H * 0.52, time);
         }
+        if (seg.snowflake) {
+          const snowX = cx + (seg.snowflake === 'left' ? -PLAYER_OFFSET_X - 2 : PLAYER_OFFSET_X + 2);
+          drawSnowflakePickup(octx, snowX, segY + SEG_H * 0.52, time);
+        }
       }
 
       // Summit finish torii banner
@@ -689,22 +775,24 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       }
 
       // Dash shadow afterimages matching solo mode!
+      const laneSkinId = isMe ? mySkinRef.current : 'default';
+      const laneSkinDef = getNinjaSkin(laneSkinId);
       for (const img of afterimagesRef.current) {
         if (!img.active || img.lane !== laneIdx) continue;
         octx.save();
         octx.globalAlpha = Math.max(0, img.life * 2.1);
-        drawNinjaSprite(octx, img.x, img.y, img.side, 0.96, 0.96, 0, 'leap', true, time);
+        drawNinjaSprite(octx, img.x, img.y, img.side, 0.96, 0.96, 0, 'leap', true, time, laneSkinId);
         octx.restore();
       }
 
-      // Flowing crimson scarf ribbon behind ninja!
+      // Flowing scarf ribbon behind ninja!
       for (let i = vis.scarf.length - 1; i >= 1; i--) {
         const node = vis.scarf[i];
         const sz = i < 3 ? 4 : i < 5 ? 3 : 2;
         octx.fillStyle = isMe
           ? i % 2 === 0
-            ? '#e03131'
-            : '#ff6b6b'
+            ? laneSkinDef.palette.scarfA
+            : laneSkinDef.palette.scarfB
           : i % 2 === 0
             ? '#4dabf7'
             : '#a5d8ff';
@@ -728,7 +816,8 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
         0,
         pose,
         vis.hitFlash > 0,
-        time
+        time,
+        laneSkinId
       );
 
       // Spinning pixel dizzy stars during 1-second stun
@@ -770,6 +859,11 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
         octx.fillText(ft.text, Math.round(ft.x), Math.round(ft.y));
       }
       octx.globalAlpha = 1;
+
+      // Lightweight snowfall overlay during Snow Event
+      if (snowActiveRef.current) {
+        drawSnowfall(octx, vw, HALF_H, time);
+      }
 
       // Impact white flash
       if (vis.hitFlash > 0.045) {
@@ -833,8 +927,16 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
         ft.y += ft.vy * dt;
       }
 
+      // Decrement opponent local stun timer cleanly (immune to device clock drift!)
+      if (oppLocalStunRef.current > 0) {
+        oppLocalStunRef.current = Math.max(0, oppLocalStunRef.current - dt);
+        if (oppLocalStunRef.current <= 0) {
+          setIsOppStunned(false);
+        }
+      }
+
       const myStun = localStateRef.current.stunRemaining;
-      const oppStunMsLeft = Math.max(0, opp.stunUntilMs - Date.now());
+      const oppStunLeft = oppLocalStunRef.current;
 
       // TOP HALF: OPPONENT (LAWAN)
       drawLane(
@@ -848,8 +950,8 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
         },
         oppVisRef.current,
         opp.side,
-        oppStunMsLeft > 0,
-        Math.min(1, oppStunMsLeft / 1000),
+        oppStunLeft > 0,
+        Math.min(1, oppStunLeft / DUEL_STUN_SECONDS),
         opp.name || 'Lawan',
         false
       );
@@ -911,6 +1013,16 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
               style={{ transform: `scaleX(${oppPct / 100})` }}
             />
           </div>
+          {isOppStunned && (
+            <span className="font-pixel text-stroke-sm text-[10px] text-[#ffd43b]">
+              PUSING!
+            </span>
+          )}
+          {warLabel && (
+            <span className="text-stroke-sm text-[10px] font-bold text-[#ffd43b]">
+              {warLabel}
+            </span>
+          )}
         </div>
 
         {/* Timer + exit button cleanly top-right */}
@@ -1022,14 +1134,21 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
                 : `${oppName} memenangkan Duel Kembar.`}
             </p>
             {trophyDelta !== null && (
-              <div
-                className={`font-pixel border-2 px-4 py-2 text-xs tabular-nums ${
-                  trophyDelta >= 0
-                    ? 'border-[#ffd43b] bg-[#36270e] text-[#ffd43b]'
-                    : 'border-[#ff6b6b] bg-[#361116] text-[#ff8787]'
-                }`}
-              >
-                {trophyDelta >= 0 ? `+${trophyDelta} TROFI` : `${trophyDelta} TROFI`}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <div
+                  className={`font-pixel border-2 px-3 py-2 text-xs tabular-nums ${
+                    trophyDelta >= 0
+                      ? 'border-[#ffd43b] bg-[#36270e] text-[#ffd43b]'
+                      : 'border-[#ff6b6b] bg-[#361116] text-[#ff8787]'
+                  }`}
+                >
+                  {trophyDelta >= 0 ? `+${trophyDelta} TROFI` : `${trophyDelta} TROFI`}
+                </div>
+                {didIWin && (
+                  <div className="font-pixel border-2 border-[#b197fc] bg-[#2a1a45] px-3 py-2 text-xs tabular-nums text-[#e5dbff]">
+                    +3 CRYSTAL
+                  </div>
+                )}
               </div>
             )}
             <div className="grid w-full grid-cols-2 gap-3 border-y-2 border-[#3b242e] py-3">

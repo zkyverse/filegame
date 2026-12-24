@@ -19,6 +19,8 @@ import {
 } from './logic';
 import { DUEL_STUN_SECONDS, LeaderboardEntry, RushLeaderboardEntry } from './types';
 import { applyDuelTrophyDelta, getTitleRank, isGameMasterAccount } from './ranks';
+import { DEFAULT_GLOBAL_EVENTS, getEffectiveCoinRainState, isSnowEventActive } from './events';
+import { NINJA_SKINS, canAffordSkin, getNinjaSkin, isSkinUnlocked } from './skins';
 
 function seededRng(seed: number): () => number {
   return createSeededRng(seed);
@@ -278,3 +280,163 @@ test('leaderboards deduplicate per player and retain only personal best (400->30
   assert.equal(rankedRush[1].timeMs, 24000);
 });
 
+import {
+  GUILD_WAR_WIN_EXP,
+  computeGuildWarScore,
+  createEmptyWarRounds,
+  formatGuildTag,
+  getExpiredChatMessageIds,
+  getGuildLevelInfo,
+  isGuildOfficer,
+  isSameSenderAsPrevious,
+  makeFriendPairId,
+  matchesGuildSearch,
+  sanitizeGuildTag,
+} from './guild';
+
+test('guild EXP level curve, war 3-0 / 2-1 scoring, and helpers work accurately', () => {
+  const lv1 = getGuildLevelInfo(0);
+  assert.equal(lv1.level, 1);
+  assert.equal(lv1.nextLevelExp, 100);
+
+  const lv2 = getGuildLevelInfo(GUILD_WAR_WIN_EXP); // 120 EXP -> Lv.2 with 20/150
+  assert.equal(lv2.level, 2);
+  assert.equal(lv2.currentExp, 20);
+  assert.equal(lv2.nextLevelExp, 150);
+
+  const lv3 = getGuildLevelInfo(260); // 100 + 150 = 250 -> Lv.3 with 10/200
+  assert.equal(lv3.level, 3);
+  assert.equal(lv3.currentExp, 10);
+
+  assert.equal(isGuildOfficer('leader'), true);
+  assert.equal(isGuildOfficer('co_leader'), true);
+  assert.equal(isGuildOfficer('member'), false);
+  assert.equal(makeFriendPairId('uidB', 'uidA'), 'uidA_uidB');
+  assert.equal(sanitizeGuildTag(' kage!#1 '), 'KAGE1');
+
+  const r30 = createEmptyWarRounds().map((r) => ({ ...r, winnerGuildId: 'gA' }));
+  const sum30 = computeGuildWarScore(r30, 'gA', 'gB');
+  assert.equal(sum30.scoreA, 3);
+  assert.equal(sum30.scoreB, 0);
+  assert.equal(sum30.isComplete, true);
+  assert.equal(sum30.winnerSide, 'A');
+
+  const r21 = createEmptyWarRounds().map((r, i) => ({
+    ...r,
+    winnerGuildId: i === 1 ? 'gB' : 'gA',
+  }));
+  const sum21 = computeGuildWarScore(r21, 'gA', 'gB');
+  assert.equal(sum21.scoreA, 2);
+  assert.equal(sum21.scoreB, 1);
+  assert.equal(sum21.isComplete, true);
+  assert.equal(sum21.winnerSide, 'A');
+});
+
+test('auto guild tags, search by name/tag, chat grouping, and 100-message pruning work cleanly', () => {
+  assert.equal(formatGuildTag(1), '#001');
+  assert.equal(formatGuildTag(12), '#012');
+  assert.equal(formatGuildTag(105), '#105');
+  assert.equal(formatGuildTag(1000), '#1000');
+
+  const g = { name: 'Bayangan Utara', tag: '#007', tagNumber: 7 };
+  assert.equal(matchesGuildSearch(g, ''), true);
+  assert.equal(matchesGuildSearch(g, 'bayang'), true);
+  assert.equal(matchesGuildSearch(g, '#007'), true);
+  assert.equal(matchesGuildSearch(g, '007'), true);
+  assert.equal(matchesGuildSearch(g, '7'), true);
+  assert.equal(matchesGuildSearch(g, '#008'), false);
+
+  const msgs = [
+    { id: '1', senderUid: 'a', createdAtMs: 1 },
+    { id: '2', senderUid: 'a', createdAtMs: 2 },
+    { id: '3', senderUid: 'b', createdAtMs: 3 },
+    { id: '4', senderUid: 'b', createdAtMs: 4 },
+    { id: '5', senderUid: 'a', createdAtMs: 5 },
+  ];
+  assert.equal(isSameSenderAsPrevious(msgs, 0), false);
+  assert.equal(isSameSenderAsPrevious(msgs, 1), true);
+  assert.equal(isSameSenderAsPrevious(msgs, 2), false);
+  assert.equal(isSameSenderAsPrevious(msgs, 3), true);
+  assert.equal(isSameSenderAsPrevious(msgs, 4), false);
+
+  const many = Array.from({ length: 105 }, (_, idx) => ({
+    id: `m-${idx + 1}`,
+    createdAtMs: idx + 1,
+  }));
+  const expired = getExpiredChatMessageIds(many, 100);
+  assert.equal(expired.length, 5);
+  assert.deepEqual(expired.sort(), ['m-1', 'm-2', 'm-3', 'm-4', 'm-5']);
+});
+
+test('skins unlock logic (GM unlocks all), affordability, and Santa Rusa 2026 metadata', () => {
+  assert.equal(NINJA_SKINS.length, 6);
+  assert.equal(NINJA_SKINS.filter((s) => s.rarity === 'legend').length, 1);
+
+  const santa = getNinjaSkin('natal2026');
+  assert.equal(santa.yearBadge, '2026');
+  assert.equal(santa.currency, 'snowflakes');
+  assert.equal(santa.specialFeature, 'antlers');
+
+  assert.equal(isSkinUnlocked('default', [], false), true);
+  assert.equal(isSkinUnlocked('shogun_celestial', [], false), false);
+  assert.equal(isSkinUnlocked('shogun_celestial', ['shogun_celestial'], false), true);
+  assert.equal(isSkinUnlocked('shogun_celestial', [], true), true);
+  assert.equal(isSkinUnlocked('natal2026', [], true), true);
+
+  assert.equal(canAffordSkin(santa, { coins: 0, crystals: 0, snowflakes: 179 }), false);
+  assert.equal(canAffordSkin(santa, { coins: 0, crystals: 0, snowflakes: 180 }), true);
+});
+
+test('Friday 15:00-16:00 WIB automatic 2x Coin Rain vs GM 3x override, snow event, and special title priority', () => {
+  // Friday 2026-12-25 15:30 WIB == 2026-12-25 08:30 UTC
+  const fri1530Wib = Date.UTC(2026, 11, 25, 8, 30, 0);
+  // Friday 2026-12-25 16:05 WIB == 2026-12-25 09:05 UTC
+  const fri1605Wib = Date.UTC(2026, 11, 25, 9, 5, 0);
+
+  const autoOn = getEffectiveCoinRainState(DEFAULT_GLOBAL_EVENTS, fri1530Wib);
+  assert.equal(autoOn.active, true);
+  assert.equal(autoOn.multiplier, 2);
+  assert.equal(autoOn.source, 'friday_auto');
+
+  const autoOff = getEffectiveCoinRainState(DEFAULT_GLOBAL_EVENTS, fri1605Wib);
+  assert.equal(autoOff.active, false);
+  assert.equal(autoOff.multiplier, 1);
+
+  const gmConfig = {
+    ...DEFAULT_GLOBAL_EVENTS,
+    coinRainEnabled: true,
+    coinRainUntilMs: fri1530Wib + 60000,
+    snowEnabled: true,
+    snowUntilMs: null,
+  };
+  const gmOverride = getEffectiveCoinRainState(gmConfig, fri1530Wib);
+  assert.equal(gmOverride.multiplier, 3);
+  assert.equal(gmOverride.source, 'gm');
+  assert.equal(isSnowEventActive(gmConfig, fri1530Wib), true);
+
+  // 3x coin multiplier produces noticeably more coins than 1x over 200 segments
+  const normalTree = createInitialTree(200, seededRng(77), null, 'classic', 1, false);
+  const rainTree = createInitialTree(200, seededRng(77), null, 'classic', 3, false);
+  const normalCoins = normalTree.segments.filter((s) => s.coin !== null).length;
+  const rainCoins = rainTree.segments.filter((s) => s.coin !== null).length;
+  assert.ok(rainCoins > normalCoins, `expected rainCoins (${rainCoins}) > normalCoins (${normalCoins})`);
+
+  // Snowflakes spawn and collect cleanly during snow event
+  const snowTree = createInitialTree(200, seededRng(88), null, 'classic', 1, true);
+  assert.ok(snowTree.segments.some((s) => s.snowflake !== null));
+
+  const state = createInitialGameState('playing', seededRng(1), 'classic', null, 1, true);
+  const seg1 = state.segments.find((s) => s.index === 1)!;
+  seg1.branch = 'none';
+  seg1.snowflake = 'left';
+  const picked = attemptClimb(state, 'left', seededRng(2), 1, true);
+  assert.equal(picked.collectedSnowflake, true);
+  assert.equal(picked.nextState.snowflakes, 1);
+
+  // Title priority: Game Master > CEO/Chairman/V.I.P > trophy rank
+  assert.equal(getTitleRank(500, true, 'ceo').label, 'Game Master');
+  assert.equal(getTitleRank(0, false, 'ceo').label, 'CEO');
+  assert.equal(getTitleRank(0, false, 'chairman').label, 'Chairman');
+  assert.equal(getTitleRank(0, false, 'vip').label, 'V.I.P');
+  assert.equal(getTitleRank(100, false, null).label, 'Ninja Kilat');
+});

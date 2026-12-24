@@ -10,7 +10,13 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { OperationType, auth, db, googleProvider, handleFirestoreError } from '../firebase';
-import { applyDuelTrophyDelta, isGameMasterAccount } from '../game/ranks';
+import {
+  SpecialTitleId,
+  applyDuelTrophyDelta,
+  isGameMasterAccount,
+  isValidSpecialTitle,
+} from '../game/ranks';
+import { NinjaSkinId } from '../game/skins';
 
 export interface PlayerProfile {
   uid: string;
@@ -20,6 +26,13 @@ export interface PlayerProfile {
   email: string;
   trophies: number;
   isGameMaster: boolean;
+  guildId?: string | null;
+  coins: number;
+  crystals: number;
+  snowflakes: number;
+  ownedSkins: string[];
+  equippedSkin: NinjaSkinId;
+  specialTitle?: SpecialTitleId | null;
 }
 
 const LOCAL_ID_EMAIL_MAP_KEY = 'kage_climb_id_email_map_v1';
@@ -142,6 +155,27 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
       }
     }
 
+    const coins = Number.isFinite(Number(existingPublic.coins))
+      ? Math.max(0, Math.floor(Number(existingPublic.coins)))
+      : 0;
+    const crystals = Number.isFinite(Number(existingPublic.crystals))
+      ? Math.max(0, Math.floor(Number(existingPublic.crystals)))
+      : 0;
+    const snowflakes = Number.isFinite(Number(existingPublic.snowflakes))
+      ? Math.max(0, Math.floor(Number(existingPublic.snowflakes)))
+      : 0;
+    const ownedSkins = Array.isArray(existingPublic.ownedSkins)
+      ? (existingPublic.ownedSkins as string[]).filter((s) => typeof s === 'string')
+      : ['default'];
+    const equippedSkin = (
+      typeof existingPublic.equippedSkin === 'string' && existingPublic.equippedSkin
+        ? existingPublic.equippedSkin
+        : 'default'
+    ) as NinjaSkinId;
+    const specialTitle = isValidSpecialTitle(existingPublic.specialTitle)
+      ? existingPublic.specialTitle
+      : null;
+
     if (user.email) saveIdEmailAlias(usernameLower, user.email);
     return {
       uid: user.uid,
@@ -151,6 +185,13 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
       email: user.email || '',
       trophies,
       isGameMaster: effectiveGM,
+      guildId: typeof existingPublic.guildId === 'string' ? existingPublic.guildId : null,
+      coins,
+      crystals,
+      snowflakes,
+      ownedSkins,
+      equippedSkin,
+      specialTitle,
     };
   }
 
@@ -200,6 +241,12 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
           email: user.email || '',
           trophies: Number(d.trophies || 0),
           isGameMaster: isGM || d.isGameMaster === true,
+          coins: Number(d.coins || 0),
+          crystals: Number(d.crystals || 0),
+          snowflakes: Number(d.snowflakes || 0),
+          ownedSkins: Array.isArray(d.ownedSkins) ? (d.ownedSkins as string[]) : ['default'],
+          equippedSkin: (typeof d.equippedSkin === 'string' ? d.equippedSkin : 'default') as NinjaSkinId,
+          specialTitle: isValidSpecialTitle(d.specialTitle) ? d.specialTitle : null,
         };
       }
     } catch {
@@ -218,6 +265,12 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
     email: user.email || '',
     trophies: 0,
     isGameMaster: isGM,
+    coins: 0,
+    crystals: 0,
+    snowflakes: 0,
+    ownedSkins: ['default'],
+    equippedSkin: 'default',
+    specialTitle: null,
   };
 }
 
@@ -329,6 +382,12 @@ export async function registerWithNinjaId(
       email,
       trophies: 0,
       isGameMaster: isGM,
+      coins: 0,
+      crystals: 0,
+      snowflakes: 0,
+      ownedSkins: ['default'],
+      equippedSkin: 'default',
+      specialTitle: null,
     };
   } finally {
     explicitAuthInProgress = false;
@@ -443,6 +502,39 @@ export async function changeUsername(
     await updateProfile(auth.currentUser, { displayName: newUsername });
   } catch {
     // Profile already saved in Firestore
+  }
+
+  // Immediately propagate renamed nickname to online leaderboard docs & guild member entry
+  const safeName = newUsername.slice(0, 16);
+  const syncTargets = [
+    doc(db, 'scores_classic', currentProfile.uid),
+    doc(db, 'scores_rush', currentProfile.uid),
+  ];
+  await Promise.all(
+    syncTargets.map(async (ref) => {
+      try {
+        const snap = await getDoc(ref);
+        if (snap.exists() && snap.data().uid === currentProfile.uid) {
+          await updateDoc(ref, {
+            playerName: safeName,
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal; enrichEntriesWithLiveProfiles also reflects live username
+      }
+    })
+  );
+
+  if (currentProfile.guildId) {
+    try {
+      await updateDoc(doc(db, 'guilds', currentProfile.guildId, 'members', currentProfile.uid), {
+        name: safeName,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal
+    }
   }
 
   if (currentProfile.email) {

@@ -14,7 +14,7 @@ import {
 } from 'firebase/firestore';
 import { OperationType, auth, db, handleFirestoreError } from '../firebase';
 import { rankLeaderboard, rankRushLeaderboard } from '../game/logic';
-import { getTitleRank } from '../game/ranks';
+import { getTitleRank, isValidSpecialTitle } from '../game/ranks';
 import { BiomeId, LeaderboardEntry, RushLeaderboardEntry, Side } from '../game/types';
 
 export const SUMMIT_RUSH_HEIGHT = 80;
@@ -58,7 +58,7 @@ function generateSeed(): number {
   return Math.floor(100000 + Math.random() * 89999999);
 }
 
-async function enrichEntriesWithLiveTitles<
+async function enrichEntriesWithLiveProfiles<
   T extends { uid?: string; name: string; title?: string; isGameMaster?: boolean }
 >(entries: T[]): Promise<T[]> {
   if (!auth.currentUser || entries.length === 0) {
@@ -71,7 +71,7 @@ async function enrichEntriesWithLiveTitles<
   }
   if (uidSet.size === 0) return entries;
 
-  const profileMap = new Map<string, { title: string; isGameMaster: boolean }>();
+  const profileMap = new Map<string, { name: string; title: string; isGameMaster: boolean }>();
   await Promise.all(
     Array.from(uidSet).map(async (uid) => {
       try {
@@ -79,10 +79,12 @@ async function enrichEntriesWithLiveTitles<
         if (!snap.exists()) return;
         const data = snap.data();
         const isGM = Boolean(data.isGameMaster);
-        const rank = getTitleRank(Number(data.trophies || 0), isGM);
-        profileMap.set(uid, { title: rank.label, isGameMaster: isGM });
+        const specialTitle = isValidSpecialTitle(data.specialTitle) ? data.specialTitle : null;
+        const rank = getTitleRank(Number(data.trophies || 0), isGM, specialTitle);
+        const liveName = String(data.username || data.displayName || '').trim().slice(0, 16);
+        profileMap.set(uid, { name: liveName, title: rank.label, isGameMaster: isGM });
       } catch {
-        // Ignore single profile read failure and keep stored title fallback
+        // Ignore single profile read failure and keep stored fallback
       }
     })
   );
@@ -92,6 +94,7 @@ async function enrichEntriesWithLiveTitles<
     if (!live) return entry;
     return {
       ...entry,
+      name: live.name || entry.name,
       title: live.title,
       isGameMaster: live.isGameMaster,
     };
@@ -127,7 +130,7 @@ export async function fetchCloudClassicLeaderboard(): Promise<LeaderboardEntry[]
       };
     });
     const deduped = rankLeaderboard(raw, 10);
-    return await enrichEntriesWithLiveTitles(deduped);
+    return await enrichEntriesWithLiveProfiles(deduped);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -203,7 +206,7 @@ export async function fetchCloudRushLeaderboard(): Promise<RushLeaderboardEntry[
       };
     });
     const deduped = rankRushLeaderboard(raw, 10);
-    return await enrichEntriesWithLiveTitles(deduped);
+    return await enrichEntriesWithLiveProfiles(deduped);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
