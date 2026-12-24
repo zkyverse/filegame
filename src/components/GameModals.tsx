@@ -1,5 +1,4 @@
-import React, { useEffect, useState } from 'react';
-import { sanitizePlayerName } from '../game/logic';
+import React from 'react';
 import { BIOME_LABELS, LeaderboardEntry, RunSummary, formatRaceTime } from '../game/types';
 
 interface PauseModalProps {
@@ -80,48 +79,28 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 interface GameOverModalProps {
   summary: RunSummary;
   bestScore: number;
-  defaultName: string;
   entries: LeaderboardEntry[];
-  savedEntryId: string | null;
-  onSaveScore: (name: string) => void;
+  highlightEntryId: string | null;
+  autoSaveStatus: 'idle' | 'saving' | 'saved_online' | 'saved_local' | 'login_hint';
   onRestart: () => void;
   onOpenLeaderboard: () => void;
+  onOpenAuth: () => void;
   onTitle: () => void;
 }
 
 export const GameOverModal: React.FC<GameOverModalProps> = ({
   summary,
   bestScore,
-  defaultName,
   entries,
-  savedEntryId,
-  onSaveScore,
+  highlightEntryId,
+  autoSaveStatus,
   onRestart,
   onOpenLeaderboard,
+  onOpenAuth,
   onTitle,
 }) => {
-  const [nameInput, setNameInput] = useState(defaultName || 'NINJA');
-  const [errorMsg, setErrorMsg] = useState('');
-
-  useEffect(() => {
-    setNameInput(defaultName || 'NINJA');
-    setErrorMsg('');
-  }, [defaultName, summary.score, summary.timeMs]);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = sanitizePlayerName(nameInput);
-    if (!cleaned) {
-      setErrorMsg('Masukkan nama ninja (huruf/angka).');
-      return;
-    }
-    setErrorMsg('');
-    onSaveScore(cleaned);
-  };
-
   const isVictory = summary.outcome === 'victory';
   const isRush = summary.mode === 'rush';
-  const canSave = (isRush ? isVictory : summary.qualifiesForBoard) && !savedEntryId;
 
   return (
     <div
@@ -203,57 +182,40 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           )}
         </div>
 
-        {/* Save score / time form */}
-        {canSave ? (
-          <form onSubmit={handleSubmit} className="flex flex-col gap-2">
-            <label
-              htmlFor="ninja-name-input"
-              className="text-xs font-bold tracking-wide text-[#ffe066]"
-            >
-              {isRush
-                ? 'Simpan waktu ke leaderboard Kilat Puncak'
-                : 'Simpan ke papan skor (10 teratas)'}
-            </label>
-            <div className="flex gap-2">
-              <input
-                id="ninja-name-input"
-                type="text"
-                maxLength={12}
-                value={nameInput}
-                onChange={(e) => {
-                  setNameInput(e.target.value);
-                  if (errorMsg) setErrorMsg('');
-                }}
-                placeholder="NAMA NINJA"
-                className="font-pixel flex-1 border-2 border-[#d4a359] bg-[#160f24] px-3 py-2 text-xs uppercase text-[#fff9e6] placeholder:text-[#6f5d80] focus:border-[#ffd43b] focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="pixel-btn font-pixel cursor-pointer bg-[#2b8a3e] px-4 py-2 text-[10px] text-[#fff9e6] whitespace-nowrap shrink-0"
-              >
-                SIMPAN
-              </button>
-            </div>
-            {errorMsg && <p className="text-xs font-semibold text-[#ff8787]">{errorMsg}</p>}
-          </form>
-        ) : savedEntryId ? (
-          <div className="border-2 border-[#2b8a3e] bg-[#143322]/70 px-3 py-2 text-center text-xs font-semibold text-[#b2f2bb]">
-            {isRush
-              ? 'Waktu Kilat Puncak berhasil disimpan!'
-              : 'Skor berhasil disimpan ke papan skor!'}
+        {/* Automatic Top 10 Online status (no manual save button needed!) */}
+        {autoSaveStatus === 'saving' && (
+          <div className="border-2 border-[#d4a359] bg-[#241b35] px-3 py-2 text-center text-xs font-semibold text-[#ffe066]">
+            Mengirim rekor ke papan skor online Top 10...
           </div>
-        ) : null}
+        )}
+        {autoSaveStatus === 'saved_online' && (
+          <div className="border-2 border-[#2b8a3e] bg-[#143322]/75 px-3 py-2 text-center text-xs font-semibold text-[#b2f2bb]">
+            Rekor otomatis masuk leaderboard Top 10 online!
+          </div>
+        )}
+        {autoSaveStatus === 'login_hint' && (
+          <div className="flex items-center justify-between gap-2 border-2 border-[#5c4178] bg-[#1e152c] px-3 py-2 text-xs text-[#e8ddf2]">
+            <span>Masuk akun agar rekor otomatis masuk Top 10 online.</span>
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="pixel-btn font-pixel cursor-pointer bg-[#d97706] px-2.5 py-1 text-[9px] text-white whitespace-nowrap shrink-0"
+            >
+              MASUK
+            </button>
+          </div>
+        )}
 
         {!isRush && entries.length > 0 && (
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between text-[11px] font-bold text-[#d4a359]">
-              <span>Peringkat Teratas</span>
+              <span>Top 3 Peringkat</span>
               <button
                 type="button"
                 onClick={onOpenLeaderboard}
                 className="cursor-pointer text-[#ffe066] underline underline-offset-2 hover:text-white"
               >
-                Lihat semua
+                Lihat Top 10
               </button>
             </div>
             <div className="flex flex-col divide-y divide-[#2e2038] bg-[#181124] px-3 py-1">
@@ -261,7 +223,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                 <div
                   key={entry.id}
                   className={`flex items-center justify-between py-1.5 text-xs ${
-                    savedEntryId === entry.id ? 'text-[#ffd43b] font-bold' : 'text-[#e8ddf2]'
+                    highlightEntryId === entry.id ? 'text-[#ffd43b] font-bold' : 'text-[#e8ddf2]'
                   }`}
                 >
                   <div className="flex items-center gap-2.5">

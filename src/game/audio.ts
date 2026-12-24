@@ -1,5 +1,37 @@
-// Procedural Web Audio API 8-bit/16-bit synth themed on Japanese Hirajoshi pentatonic scale.
+// Procedural Web Audio API SFX (Hirajoshi pentatonic) + looping custom MP3 backsound.
 const HIRAJOSHI_HZ = [293.66, 329.63, 349.23, 440.0, 466.16, 587.33, 659.25, 698.46, 880.0];
+const BGM_URL = '/assets/aistudio/backsound_kage_climb_3af1a7d1.mp3';
+const BGM_VOLUME = 0.34;
+
+// Shared singleton HTMLAudioElement so music flows smoothly across screens & modes
+let sharedBgm: HTMLAudioElement | null = null;
+
+function getSharedBgm(): HTMLAudioElement | null {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+  if (!sharedBgm) {
+    sharedBgm = new Audio(BGM_URL);
+    sharedBgm.loop = true;
+    sharedBgm.preload = 'auto';
+    sharedBgm.volume = BGM_VOLUME;
+  }
+  return sharedBgm;
+}
+
+export function syncBgmPlayback(muted: boolean, allowStart = false): void {
+  const bgm = getSharedBgm();
+  if (!bgm) return;
+  bgm.muted = muted;
+  bgm.volume = BGM_VOLUME;
+  if (muted) {
+    bgm.pause();
+    return;
+  }
+  if (allowStart && bgm.paused) {
+    void bgm.play().catch(() => {
+      // Browser blocked autoplay until next user gesture; next click/key retries cleanly
+    });
+  }
+}
 
 export class RetroAudioEngine {
   private ctx: AudioContext | null = null;
@@ -8,6 +40,7 @@ export class RetroAudioEngine {
 
   constructor(initialMuted = false) {
     this.muted = initialMuted;
+    syncBgmPlayback(initialMuted, false);
   }
 
   public isMuted(): boolean {
@@ -16,17 +49,21 @@ export class RetroAudioEngine {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    syncBgmPlayback(muted, !muted);
   }
 
   public toggleMute(): boolean {
     this.muted = !this.muted;
+    syncBgmPlayback(this.muted, !this.muted);
     return this.muted;
   }
 
   public unlock(): void {
     try {
       if (!this.ctx) {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!AudioCtx) return;
         this.ctx = new AudioCtx();
       }
@@ -45,6 +82,7 @@ export class RetroAudioEngine {
     } catch {
       // Audio unavailable in restricted environments
     }
+    syncBgmPlayback(this.muted, true);
   }
 
   private playTone(
@@ -132,7 +170,6 @@ export class RetroAudioEngine {
 
   public playStun(): void {
     this.unlock();
-    // Cartoon retro dizzy bonk + wavering high twinkle
     this.playNoise(0.12, 820, 0.18, 0);
     this.playTone(300, 120, 0.14, 'sawtooth', 0.12, 0);
     this.playTone(720, 560, 0.12, 'triangle', 0.08, 0.09);

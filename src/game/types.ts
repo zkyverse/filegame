@@ -62,20 +62,26 @@ export interface ClimbResult {
 
 export interface LeaderboardEntry {
   id: string;
+  uid?: string;
   name: string;
   score: number;
   height: number;
   bestCombo: number;
   biome: BiomeId;
+  title?: string;
+  isGameMaster?: boolean;
   createdAt: number;
 }
 
 export interface RushLeaderboardEntry {
   id: string;
+  uid?: string;
   name: string;
   timeMs: number;
   height: number;
   bestCombo: number;
+  title?: string;
+  isGameMaster?: boolean;
   createdAt: number;
 }
 
@@ -135,7 +141,7 @@ export const MODE_LABELS: Record<GameMode, { title: string; subtitle: string }> 
   },
   duel: {
     title: 'Duel Kembar',
-    subtitle: `Balapan split-screen ke ${DUEL_SUMMIT_TARGET}m · Kena dahan pusing 1 detik`,
+    subtitle: `Balapan atas-bawah ke ${DUEL_SUMMIT_TARGET}m · Kena dahan pusing 1 detik`,
   },
 };
 

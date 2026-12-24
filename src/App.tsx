@@ -7,23 +7,23 @@ import { HudOverlay } from './components/HudOverlay';
 import { LeaderboardModal, LeaderboardTab } from './components/LeaderboardModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { KageClimbEngine } from './game/engine';
-import { insertLeaderboardEntry, rankLeaderboard, rankRushLeaderboard } from './game/logic';
+import { rankLeaderboard, rankRushLeaderboard } from './game/logic';
+import { getTitleRank, isGameMasterAccount } from './game/ranks';
+import { loadLeaderboard, loadMuted } from './game/storage';
 import {
-  clearLeaderboard,
-  loadLastPlayerName,
-  loadLeaderboard,
-  loadMuted,
-  saveLastPlayerName,
-  saveLeaderboard,
-} from './game/storage';
-import type {
-  GameMode,
-  HudSnapshot,
-  LeaderboardEntry,
-  RushLeaderboardEntry,
-  Side,
+  LEADERBOARD_LIMIT,
+  type GameMode,
+  type HudSnapshot,
+  type LeaderboardEntry,
+  type RushLeaderboardEntry,
+  type Side,
 } from './game/types';
-import { PlayerProfile, ensureUserProfile, subscribeAuthState } from './services/authService';
+import {
+  PlayerProfile,
+  ensureUserProfile,
+  isExplicitAuthInProgress,
+  subscribeAuthState,
+} from './services/authService';
 import {
   DuelRoomData,
   fetchCloudClassicLeaderboard,
@@ -35,6 +35,7 @@ import {
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<KageClimbEngine | null>(null);
+  const submittedRunKeyRef = useRef<string | null>(null);
 
   const [selectedMode, setSelectedMode] = useState<GameMode>('classic');
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
@@ -42,13 +43,14 @@ export default function App() {
   const [showDuelLobby, setShowDuelLobby] = useState(false);
   const [activeDuelRoom, setActiveDuelRoom] = useState<DuelRoomData | null>(null);
 
-  const [localLeaderboard, setLocalLeaderboard] = useState<LeaderboardEntry[]>(() => loadLeaderboard());
   const [cloudClassic, setCloudClassic] = useState<LeaderboardEntry[]>([]);
   const [cloudRush, setCloudRush] = useState<RushLeaderboardEntry[]>([]);
-  const [lastPlayerName, setLastPlayerName] = useState<string>(() => loadLastPlayerName());
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [leaderboardTab, setLeaderboardTab] = useState<LeaderboardTab>('rush');
-  const [savedEntryId, setSavedEntryId] = useState<string | null>(null);
+  const [highlightEntryId, setHighlightEntryId] = useState<string | null>(null);
+  const [autoSaveStatus, setAutoSaveStatus] = useState<
+    'idle' | 'saving' | 'saved_online' | 'saved_local' | 'login_hint'
+  >('idle');
 
   const [hud, setHud] = useState<HudSnapshot>(() => {
     const initialBoard = loadLeaderboard();
@@ -73,26 +75,32 @@ export default function App() {
     };
   });
 
-  // Subscribe to Firebase Auth state
+  const inDuel = Boolean(activeDuelRoom && profile);
+
+  // Subscribe to Firebase Auth state (guarded so registration writes never race)
   useEffect(() => {
     const unsub = subscribeAuthState((user) => {
       if (!user) {
         setProfile(null);
         return;
       }
+      if (isExplicitAuthInProgress()) {
+        return;
+      }
       void ensureUserProfile(user)
         .then((p) => {
           setProfile(p);
-          setLastPlayerName(p.username);
         })
         .catch(() => {
+          const fallbackName = (user.displayName || 'Ninja').trim().slice(0, 16) || 'Ninja';
           setProfile({
             uid: user.uid,
-            username: (user.displayName || 'Ninja').slice(0, 16),
-            usernameLower: (user.displayName || 'ninja').toLowerCase().slice(0, 16),
-            displayName: user.displayName || 'Ninja',
+            username: fallbackName,
+            usernameLower: fallbackName.toLowerCase(),
+            displayName: fallbackName,
             email: user.email || '',
-            emailVerified: user.emailVerified,
+            trophies: 0,
+            isGameMaster: isGameMasterAccount(user.email),
           });
         });
     });
@@ -105,10 +113,10 @@ export default function App() {
         fetchCloudClassicLeaderboard(),
         fetchCloudRushLeaderboard(),
       ]);
-      setCloudClassic(classicList);
-      setCloudRush(rushList);
+      setCloudClassic(rankLeaderboard(classicList, LEADERBOARD_LIMIT));
+      setCloudRush(rankRushLeaderboard(rushList, LEADERBOARD_LIMIT));
     } catch {
-      // Cloud read fallback stays cleanly on local entries
+      // Keep last known online leaderboard cleanly on transient offline errors
     }
   }, []);
 
@@ -116,18 +124,18 @@ export default function App() {
     void refreshLeaderboards();
   }, [refreshLeaderboards]);
 
-  // Mount isolated Canvas2D simulation engine once
+  // Mount isolated Canvas2D simulation engine ONCE and NEVER unmount it during Duel
+  // (prevents black screen bug when returning from Duel Kembar!)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const initialBoard = loadLeaderboard();
     const engine = new KageClimbEngine(
       canvas,
       (snapshot) => {
         setHud(snapshot);
       },
-      initialBoard
+      []
     );
     engineRef.current = engine;
 
@@ -144,16 +152,128 @@ export default function App() {
     };
   }, []);
 
-  const mergedClassic = useMemo(() => {
-    const combined = rankLeaderboard([...localLeaderboard, ...cloudClassic], 15);
-    return combined.filter((item, idx, arr) => arr.findIndex((x) => x.id === item.id) === idx);
-  }, [localLeaderboard, cloudClassic]);
+  // Suspend solo simulation loop while DuelArena overlay is active (0 wasted CPU, zero black screen!)
+  useEffect(() => {
+    engineRef.current?.setSuspended(inDuel);
+  }, [inDuel]);
 
-  const rankedRush = useMemo(() => rankRushLeaderboard(cloudRush, 15), [cloudRush]);
+  const topClassic = useMemo(
+    () => rankLeaderboard(cloudClassic, LEADERBOARD_LIMIT),
+    [cloudClassic]
+  );
+
+  const topRush = useMemo(
+    () => rankRushLeaderboard(cloudRush, LEADERBOARD_LIMIT),
+    [cloudRush]
+  );
 
   useEffect(() => {
-    engineRef.current?.setLeaderboard(mergedClassic);
-  }, [mergedClassic]);
+    engineRef.current?.setLeaderboard(topClassic);
+  }, [topClassic]);
+
+  // Auto-submit completed runs directly to Online Top 10 Leaderboard (no manual Save button!)
+  useEffect(() => {
+    const summary = hud.runSummary;
+    if (!summary) {
+      submittedRunKeyRef.current = null;
+      setAutoSaveStatus('idle');
+      return;
+    }
+
+    const eligible =
+      (summary.mode === 'classic' && summary.score > 0) ||
+      (summary.mode === 'rush' && summary.outcome === 'victory');
+
+    if (!eligible) {
+      setAutoSaveStatus('idle');
+      return;
+    }
+
+    const runKey = `${summary.mode}-${summary.score}-${summary.height}-${summary.timeMs}-${summary.outcome}`;
+    if (submittedRunKeyRef.current === runKey) return;
+    submittedRunKeyRef.current = runKey;
+
+    if (!profile) {
+      setAutoSaveStatus('login_hint');
+      return;
+    }
+
+    let cancelled = false;
+    setAutoSaveStatus('saving');
+
+    const submitAuto = async () => {
+      const rank = getTitleRank(profile.trophies, profile.isGameMaster);
+      const myNameUpper = profile.username.trim().toUpperCase();
+      try {
+        if (summary.mode === 'rush') {
+          const myBestRush = topRush.find(
+            (e) =>
+              (e.uid && e.uid === profile.uid) ||
+              (!e.uid && e.name.trim().toUpperCase() === myNameUpper)
+          );
+          if (myBestRush && summary.timeMs >= myBestRush.timeMs) {
+            if (!cancelled) setAutoSaveStatus('idle');
+            return;
+          }
+          const result = await submitCloudRushScore({
+            uid: profile.uid,
+            playerName: profile.username,
+            timeMs: summary.timeMs,
+            bestCombo: summary.bestCombo,
+            title: rank.label,
+            isGameMaster: profile.isGameMaster,
+          });
+          if (!cancelled) {
+            if (result.updated) {
+              setHighlightEntryId(result.id);
+              setAutoSaveStatus('saved_online');
+              await refreshLeaderboards();
+            } else {
+              setAutoSaveStatus('idle');
+            }
+          }
+        } else {
+          const myBestClassic = topClassic.find(
+            (e) =>
+              (e.uid && e.uid === profile.uid) ||
+              (!e.uid && e.name.trim().toUpperCase() === myNameUpper)
+          );
+          if (myBestClassic && summary.score <= myBestClassic.score) {
+            if (!cancelled) setAutoSaveStatus('idle');
+            return;
+          }
+          const result = await submitCloudClassicScore({
+            uid: profile.uid,
+            playerName: profile.username,
+            score: summary.score,
+            height: summary.height,
+            bestCombo: summary.bestCombo,
+            biome: summary.biome,
+            title: rank.label,
+            isGameMaster: profile.isGameMaster,
+          });
+          if (!cancelled) {
+            if (result.updated) {
+              setHighlightEntryId(result.id);
+              setAutoSaveStatus('saved_online');
+              await refreshLeaderboards();
+            } else {
+              setAutoSaveStatus('idle');
+            }
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setAutoSaveStatus('idle');
+        }
+      }
+    };
+
+    void submitAuto();
+    return () => {
+      cancelled = true;
+    };
+  }, [hud.runSummary, profile, refreshLeaderboards, topClassic, topRush]);
 
   // Close overlays via Escape
   useEffect(() => {
@@ -175,13 +295,17 @@ export default function App() {
       setShowDuelLobby(true);
       return;
     }
-    setSavedEntryId(null);
+    setHighlightEntryId(null);
+    submittedRunKeyRef.current = null;
+    setAutoSaveStatus('idle');
     setShowLeaderboard(false);
     engineRef.current?.startGame(true, selectedMode);
   }, [selectedMode]);
 
   const handleRestartSolo = useCallback(() => {
-    setSavedEntryId(null);
+    setHighlightEntryId(null);
+    submittedRunKeyRef.current = null;
+    setAutoSaveStatus('idle');
     setShowLeaderboard(false);
     engineRef.current?.startGame(true, hud.mode === 'duel' ? 'classic' : hud.mode);
   }, [hud.mode]);
@@ -203,124 +327,32 @@ export default function App() {
   }, []);
 
   const handleGoToTitle = useCallback(() => {
-    setSavedEntryId(null);
+    setHighlightEntryId(null);
+    submittedRunKeyRef.current = null;
+    setAutoSaveStatus('idle');
     setShowLeaderboard(false);
     engineRef.current?.goToTitle();
   }, []);
 
-  const handleOpenLeaderboard = useCallback((tab: LeaderboardTab = 'rush') => {
-    setLeaderboardTab(tab);
-    setShowLeaderboard(true);
-    void refreshLeaderboards();
-  }, [refreshLeaderboards]);
-
-  const handleSaveScore = useCallback(
-    async (name: string) => {
-      const summary = hud.runSummary;
-      if (!summary || savedEntryId) return;
-
-      setLastPlayerName(name);
-      saveLastPlayerName(name);
-
-      if (summary.mode === 'rush' && summary.outcome === 'victory') {
-        if (profile) {
-          try {
-            const id = await submitCloudRushScore({
-              uid: profile.uid,
-              playerName: name,
-              timeMs: summary.timeMs,
-              bestCombo: summary.bestCombo,
-            });
-            setSavedEntryId(id);
-            await refreshLeaderboards();
-            return;
-          } catch {
-            // fallback local entry display
-          }
-        }
-        const localId = `rush-${Date.now()}`;
-        setCloudRush((prev) =>
-          rankRushLeaderboard(
-            [
-              ...prev,
-              {
-                id: localId,
-                name,
-                timeMs: summary.timeMs,
-                height: summary.height,
-                bestCombo: summary.bestCombo,
-                createdAt: Date.now(),
-              },
-            ],
-            15
-          )
-        );
-        setSavedEntryId(localId);
-        return;
-      }
-
-      // Classic Bayangan Tanpa Batas
-      const entry: LeaderboardEntry = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        name,
-        score: summary.score,
-        height: summary.height,
-        bestCombo: summary.bestCombo,
-        biome: summary.biome,
-        createdAt: Date.now(),
-      };
-      const nextBoard = insertLeaderboardEntry(localLeaderboard, entry, 15);
-      setLocalLeaderboard(nextBoard);
-      saveLeaderboard(nextBoard);
-      setSavedEntryId(entry.id);
-
-      if (profile) {
-        try {
-          await submitCloudClassicScore({
-            uid: profile.uid,
-            playerName: name,
-            score: summary.score,
-            height: summary.height,
-            bestCombo: summary.bestCombo,
-            biome: summary.biome,
-          });
-          await refreshLeaderboards();
-        } catch {
-          // Local copy already saved
-        }
-      }
+  const handleOpenLeaderboard = useCallback(
+    (tab: LeaderboardTab = 'rush') => {
+      setLeaderboardTab(tab);
+      setShowLeaderboard(true);
+      void refreshLeaderboards();
     },
-    [hud.runSummary, localLeaderboard, profile, refreshLeaderboards, savedEntryId]
+    [refreshLeaderboards]
   );
 
-  const handleClearLocal = useCallback(() => {
-    clearLeaderboard();
-    setLocalLeaderboard([]);
-    setSavedEntryId(null);
+  const handleTrophiesUpdated = useCallback((nextTrophies: number) => {
+    setProfile((prev) => (prev ? { ...prev, trophies: nextTrophies } : prev));
   }, []);
 
-  // When inside an active real-time Duel Kembar match, render split-screen DuelArena
-  if (activeDuelRoom && profile) {
-    return (
-      <DuelArena
-        room={activeDuelRoom}
-        myUid={profile.uid}
-        myName={profile.displayName}
-        onLeave={() => {
-          setActiveDuelRoom(null);
-          setShowDuelLobby(false);
-          engineRef.current?.goToTitle();
-        }}
-      />
-    );
-  }
-
-  const bestScore = mergedClassic.length > 0 ? mergedClassic[0].score : 0;
+  const bestScore = topClassic.length > 0 ? topClassic[0].score : 0;
 
   return (
     <main className="relative h-dvh w-screen overflow-hidden bg-[#161124]">
-      {/* Isolated full-viewport retro pixel-art canvas */}
-      <div className="absolute inset-0">
+      {/* Isolated full-viewport retro pixel-art canvas — ALWAYS mounted so returning from Duel never shows black! */}
+      <div className={`absolute inset-0 ${inDuel ? 'invisible pointer-events-none' : ''}`}>
         <canvas
           ref={canvasRef}
           data-testid="game-canvas"
@@ -330,12 +362,14 @@ export default function App() {
       </div>
 
       {/* Title Screen */}
-      {hud.phase === 'title' && !showLeaderboard && !showAuthModal && !showDuelLobby && (
+      {!inDuel && hud.phase === 'title' && !showLeaderboard && !showAuthModal && !showDuelLobby && (
         <TitleOverlay
           selectedMode={selectedMode}
           onSelectMode={setSelectedMode}
           bestScore={bestScore}
           profile={profile}
+          muted={hud.muted}
+          onToggleMute={handleToggleMute}
           onStart={handleStart}
           onOpenLeaderboard={() => handleOpenLeaderboard(selectedMode === 'rush' ? 'rush' : 'classic')}
           onOpenAuth={() => setShowAuthModal(true)}
@@ -343,7 +377,7 @@ export default function App() {
       )}
 
       {/* Active Playing / Paused HUD */}
-      {hud.phase !== 'title' && (
+      {!inDuel && hud.phase !== 'title' && (
         <HudOverlay
           hud={hud}
           onClimb={handleClimb}
@@ -355,7 +389,7 @@ export default function App() {
       )}
 
       {/* Pause Modal */}
-      {hud.phase === 'paused' && !showLeaderboard && !showAuthModal && (
+      {!inDuel && hud.phase === 'paused' && !showLeaderboard && !showAuthModal && (
         <PauseModal
           score={hud.score}
           height={hud.height}
@@ -367,39 +401,39 @@ export default function App() {
       )}
 
       {/* Game Over / Victory Modal */}
-      {(hud.phase === 'gameover' || hud.phase === 'victory') &&
+      {!inDuel &&
+        (hud.phase === 'gameover' || hud.phase === 'victory') &&
         hud.runSummary &&
         !showLeaderboard &&
         !showAuthModal && (
           <GameOverModal
             summary={hud.runSummary}
             bestScore={bestScore}
-            defaultName={profile?.username || lastPlayerName}
-            entries={mergedClassic}
-            savedEntryId={savedEntryId}
-            onSaveScore={(n) => {
-              void handleSaveScore(n);
-            }}
+            entries={topClassic}
+            highlightEntryId={highlightEntryId}
+            autoSaveStatus={autoSaveStatus}
             onRestart={handleRestartSolo}
-            onOpenLeaderboard={() => handleOpenLeaderboard(hud.runSummary?.mode === 'rush' ? 'rush' : 'classic')}
+            onOpenLeaderboard={() =>
+              handleOpenLeaderboard(hud.runSummary?.mode === 'rush' ? 'rush' : 'classic')
+            }
+            onOpenAuth={() => setShowAuthModal(true)}
             onTitle={handleGoToTitle}
           />
         )}
 
-      {/* Dual-Tab Leaderboards Modal */}
-      {showLeaderboard && (
+      {/* Dual-Tab Online Top 10 Leaderboards Modal */}
+      {!inDuel && showLeaderboard && (
         <LeaderboardModal
           initialTab={leaderboardTab}
-          classicEntries={mergedClassic}
-          rushEntries={rankedRush}
-          highlightId={savedEntryId}
+          classicEntries={topClassic}
+          rushEntries={topRush}
+          highlightId={highlightEntryId}
           onClose={() => setShowLeaderboard(false)}
-          onClearLocal={handleClearLocal}
         />
       )}
 
       {/* Duel Kembar Lobby Modal */}
-      {showDuelLobby && (
+      {!inDuel && showDuelLobby && (
         <DuelLobbyModal
           profile={profile}
           onRequireLogin={() => {
@@ -414,15 +448,28 @@ export default function App() {
       )}
 
       {/* Auth / Account Modal */}
-      {showAuthModal && (
+      {!inDuel && showAuthModal && (
         <AuthModal
           profile={profile}
           onAuthenticated={(p) => {
             setProfile(p);
-            setLastPlayerName(p.username);
           }}
           onSignedOut={() => setProfile(null)}
           onClose={() => setShowAuthModal(false)}
+        />
+      )}
+
+      {/* Duel Kembar Fullscreen Overlay — solo canvas remains alive underneath */}
+      {inDuel && activeDuelRoom && profile && (
+        <DuelArena
+          room={activeDuelRoom}
+          profile={profile}
+          onTrophiesUpdated={handleTrophiesUpdated}
+          onLeave={() => {
+            setActiveDuelRoom(null);
+            setShowDuelLobby(false);
+            engineRef.current?.goToTitle();
+          }}
         />
       )}
     </main>

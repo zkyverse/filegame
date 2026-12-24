@@ -414,26 +414,42 @@ export function rankLeaderboard(
   entries: LeaderboardEntry[],
   limit: number = LEADERBOARD_LIMIT
 ): LeaderboardEntry[] {
-  return [...entries]
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      if (b.bestCombo !== a.bestCombo) return b.bestCombo - a.bestCombo;
-      return a.createdAt - b.createdAt;
-    })
-    .slice(0, limit);
+  const bestByPlayer = new Map<string, LeaderboardEntry>();
+  const sorted = [...entries].sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.bestCombo !== a.bestCombo) return b.bestCombo - a.bestCombo;
+    return a.createdAt - b.createdAt;
+  });
+
+  for (const entry of sorted) {
+    const key = entry.uid ? `uid:${entry.uid}` : `name:${entry.name.trim().toUpperCase()}`;
+    if (!bestByPlayer.has(key)) {
+      bestByPlayer.set(key, entry);
+    }
+  }
+
+  return Array.from(bestByPlayer.values()).slice(0, limit);
 }
 
 export function rankRushLeaderboard(
   entries: RushLeaderboardEntry[],
   limit: number = LEADERBOARD_LIMIT
 ): RushLeaderboardEntry[] {
-  return [...entries]
-    .sort((a, b) => {
-      if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
-      if (b.bestCombo !== a.bestCombo) return b.bestCombo - a.bestCombo;
-      return a.createdAt - b.createdAt;
-    })
-    .slice(0, limit);
+  const bestByPlayer = new Map<string, RushLeaderboardEntry>();
+  const sorted = [...entries].sort((a, b) => {
+    if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
+    if (b.bestCombo !== a.bestCombo) return b.bestCombo - a.bestCombo;
+    return a.createdAt - b.createdAt;
+  });
+
+  for (const entry of sorted) {
+    const key = entry.uid ? `uid:${entry.uid}` : `name:${entry.name.trim().toUpperCase()}`;
+    if (!bestByPlayer.has(key)) {
+      bestByPlayer.set(key, entry);
+    }
+  }
+
+  return Array.from(bestByPlayer.values()).slice(0, limit);
 }
 
 export function qualifiesForLeaderboard(

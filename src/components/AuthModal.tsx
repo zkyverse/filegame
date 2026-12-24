@@ -6,11 +6,10 @@ import {
   loginWithGoogle,
   loginWithIdOrEmail,
   logoutAccount,
-  refreshEmailVerified,
   registerWithNinjaId,
-  resendVerificationEmail,
   sendPasswordReset,
 } from '../services/authService';
+import { TitleCrestBadge } from './TitleCrestBadge';
 
 interface AuthModalProps {
   profile: PlayerProfile | null;
@@ -70,7 +69,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       onAuthenticated(p);
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error && !err.message.includes('Firebase:') ? err.message : friendlyAuthError(err));
+      setErrorMsg(friendlyAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -88,9 +87,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const p = await registerWithNinjaId(ninjaId, email, password);
       onAuthenticated(p);
-      setInfoMsg('Akun berhasil dibuat! Cek email untuk konfirmasi akun.');
+      onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error && !err.message.includes('Firebase:') ? err.message : friendlyAuthError(err));
+      setErrorMsg(friendlyAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -109,35 +108,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       await sendPasswordReset(email);
       setInfoMsg('Tautan reset kata sandi sudah dikirim ke emailmu.');
     } catch (err) {
-      setErrorMsg(err instanceof Error && !err.message.includes('Firebase:') ? err.message : friendlyAuthError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleResendVerify = async () => {
-    setErrorMsg('');
-    setBusy(true);
-    try {
-      await resendVerificationEmail();
-      setInfoMsg('Email konfirmasi dikirim ulang.');
-    } catch (err) {
       setErrorMsg(friendlyAuthError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleCheckVerify = async () => {
-    setBusy(true);
-    try {
-      const ok = await refreshEmailVerified();
-      if (ok && profile) {
-        onAuthenticated({ ...profile, emailVerified: true });
-        setInfoMsg('Email sudah terverifikasi!');
-      } else {
-        setInfoMsg('Belum terverifikasi. Silakan klik tautan di emailmu terlebih dahulu.');
-      }
     } finally {
       setBusy(false);
     }
@@ -159,11 +130,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setNewUsername(updated.username);
       setInfoMsg(`Username berhasil diubah menjadi @${updated.username}!`);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error && !err.message.includes('Firebase:')
-          ? err.message
-          : friendlyAuthError(err)
-      );
+      setErrorMsg(friendlyAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -203,41 +170,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {profile ? (
           <div className="flex flex-col gap-3">
-            <div className="bg-[#181124] border-2 border-[#3b242e] p-3.5 text-sm">
-              <div className="font-pixel text-xs text-[#ffd43b]">{profile.displayName}</div>
-              <div className="mt-1 text-xs text-[#cbb9d9]">ID: @{profile.username}</div>
-              {profile.email && (
-                <div className="mt-0.5 text-xs text-[#cbb9d9]">{profile.email}</div>
-              )}
-              <div className="mt-2 text-xs font-semibold">
-                {profile.emailVerified ? (
-                  <span className="text-[#69db7c]">Email terverifikasi</span>
-                ) : (
-                  <span className="text-[#ffd43b]">Email belum terverifikasi</span>
-                )}
+            <div className="bg-[#181124] border-2 border-[#3b242e] p-3.5 text-sm flex flex-col gap-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-pixel text-xs text-[#ffd43b]">{profile.displayName}</div>
+                  <div className="mt-1 text-xs text-[#cbb9d9]">ID: @{profile.username}</div>
+                  {profile.email && (
+                    <div className="mt-0.5 text-xs text-[#cbb9d9]">{profile.email}</div>
+                  )}
+                </div>
+              </div>
+              <div>
+                <TitleCrestBadge
+                  trophies={profile.trophies}
+                  isGameMaster={profile.isGameMaster}
+                />
               </div>
             </div>
-
-            {!profile.emailVerified && profile.email && (
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleResendVerify}
-                  className="pixel-btn flex-1 cursor-pointer bg-[#2a213d] py-2 text-xs font-bold text-[#ffe066]"
-                >
-                  Kirim ulang verifikasi
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleCheckVerify}
-                  className="pixel-btn flex-1 cursor-pointer bg-[#2b8a3e] py-2 text-xs font-bold text-white"
-                >
-                  Cek status
-                </button>
-              </div>
-            )}
 
             <form
               onSubmit={handleChangeUsername}
@@ -404,7 +353,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
                 <div className="flex flex-col gap-1">
                   <label htmlFor="reg-email" className="text-xs font-bold text-[#d4a359]">
-                    Email (konfirmasi & reset PW)
+                    Email (khusus reset PW jika lupa)
                   </label>
                   <input
                     id="reg-email"
@@ -441,7 +390,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             {tab === 'reset' && (
               <form onSubmit={handleReset} className="flex flex-col gap-3">
                 <p className="text-xs text-[#d8cbe3]">
-                  Kami akan mengirimkan tautan konfirmasi reset kata sandi ke email terdaftar.
+                  Masukkan email terdaftar untuk menerima tautan reset kata sandi.
                 </p>
                 <div className="flex flex-col gap-1">
                   <label htmlFor="reset-email" className="text-xs font-bold text-[#d4a359]">

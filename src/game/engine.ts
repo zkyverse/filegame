@@ -108,6 +108,7 @@ export class KageClimbEngine {
   private state: CoreGameState;
   private bestScore = 0;
   private leaderboardEntries: LeaderboardEntry[] = [];
+  private suspended = false;
   private runSummary: RunSummary | null = null;
   private onHudUpdate: (snapshot: HudSnapshot) => void;
   private lastHudPush = 0;
@@ -256,6 +257,18 @@ export class KageClimbEngine {
     this.leaderboardEntries = entries;
     this.bestScore = entries.length > 0 ? entries[0].score : 0;
     this.pushHudSnapshot(true);
+  }
+
+  public setSuspended(suspended: boolean): void {
+    this.suspended = suspended;
+    if (suspended) {
+      this.clearHeldInputs();
+      this.inputQueue = [];
+    } else {
+      this.lastTs = performance.now();
+      this.updateCanvasSize();
+      this.pushHudSnapshot(true);
+    }
   }
 
   public updateCanvasSize(): void {
@@ -611,8 +624,10 @@ export class KageClimbEngine {
       this.lastTs = now;
       const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
-      this.update(dt);
-      this.render();
+      if (!this.suspended) {
+        this.update(dt);
+        this.render();
+      }
 
       this.rafId = requestAnimationFrame(tick);
     };

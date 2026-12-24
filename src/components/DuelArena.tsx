@@ -7,22 +7,27 @@ import {
   generateNextSegment,
   tickComboTimer,
 } from '../game/logic';
+import { DUEL_LOSS_TROPHIES, DUEL_WIN_TROPHIES } from '../game/ranks';
 import {
   BIOME_PALETTES,
   drawBranch,
   drawDizzyStars,
   drawForestGround,
   drawGoldCoin,
+  drawNicknameTag,
   drawNinjaSprite,
+  drawPixelArrow,
   drawRetroBackground,
   drawSummitBanner,
   drawTrunkSegment,
 } from '../game/sprites';
 import { loadMuted } from '../game/storage';
 import { CoreGameState, DUEL_STUN_SECONDS, Side, formatRaceTime } from '../game/types';
+import { PlayerProfile, awardDuelTrophies } from '../services/authService';
 import {
   DuelPlayerData,
   DuelRoomData,
+  cancelDuelRoom,
   declareDuelWinner,
   markDuelRoomPlaying,
   pushDuelPlayerState,
@@ -32,20 +37,102 @@ import {
 
 interface DuelArenaProps {
   room: DuelRoomData;
-  myUid: string;
-  myName: string;
+  profile: PlayerProfile;
+  onTrophiesUpdated: (nextTrophies: number) => void;
   onLeave: () => void;
 }
 
-const VIRTUAL_W = 480;
-const VIRTUAL_H = 340;
-const HALF_W = VIRTUAL_W / 2;
-const SEG_H = 36;
-const TRUNK_W = 30;
-const PLAYER_OFFSET_X = 24;
-const PLAYER_SCREEN_Y = 230;
+interface Particle {
+  active: boolean;
+  lane: 0 | 1; // 0 = opp (top), 1 = me (bottom)
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
 
-export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, myName, onLeave }) => {
+interface FloatingText {
+  active: boolean;
+  lane: 0 | 1;
+  x: number;
+  y: number;
+  vy: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface Afterimage {
+  active: boolean;
+  lane: 0 | 1;
+  x: number;
+  y: number;
+  side: Side;
+  life: number;
+}
+
+interface ScarfNode {
+  x: number;
+  y: number;
+}
+
+interface LaneVisual {
+  scrollY: number;
+  visualX: number;
+  jumpFromX: number;
+  jumpTargetX: number;
+  jumpArc: number;
+  squashX: number;
+  squashY: number;
+  hitFlash: number;
+  scarf: ScarfNode[];
+}
+
+// Vertical Top/Bottom split-screen:
+//   TOP HALF    = OPPONENT (LAWAN)
+//   BOTTOM HALF = LOCAL PLAYER (KAMU)
+const VIRTUAL_H = 440;
+const HALF_H = VIRTUAL_H / 2;
+const SEG_H = 34;
+const TRUNK_W = 32;
+const PLAYER_OFFSET_X = 27;
+const LANE_PLAYER_Y = 148;
+const MAX_PARTICLES = 90;
+const MAX_AFTERIMAGES = 24;
+const MAX_FLOATING_TEXT = 12;
+const SCARF_NODES = 6;
+
+function createLaneVisual(): LaneVisual {
+  return {
+    scrollY: 0,
+    visualX: -PLAYER_OFFSET_X,
+    jumpFromX: -PLAYER_OFFSET_X,
+    jumpTargetX: -PLAYER_OFFSET_X,
+    jumpArc: 0,
+    squashX: 1,
+    squashY: 1,
+    hitFlash: 0,
+    scarf: Array.from({ length: SCARF_NODES }, (_, i) => ({
+      x: 120 - PLAYER_OFFSET_X - i * 3.8,
+      y: LANE_PLAYER_Y - 4 + i,
+    })),
+  };
+}
+
+export const DuelArena: React.FC<DuelArenaProps> = ({
+  room: initialRoom,
+  profile,
+  onTrophiesUpdated,
+  onLeave,
+}) => {
+  const myUid = profile.uid;
+  const myName = profile.username;
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<RetroAudioEngine | null>(null);
 
@@ -58,6 +145,7 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
   );
   const [isStunned, setIsStunned] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [trophyDelta, setTrophyDelta] = useState<number | null>(null);
 
   // Live simulation refs (decoupled from React 60fps loop!)
   const roomRef = useRef<DuelRoomData>(initialRoom);
@@ -65,19 +153,25 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
   const localStateRef = useRef<CoreGameState>(
     createInitialGameState('playing', localRngRef.current, 'duel', initialRoom.summitHeight)
   );
-  const oppTreeRef = useRef((() => {
-    const oppRng = createSeededRng(initialRoom.seed);
-    const full = createInitialGameState('playing', oppRng, 'duel', initialRoom.summitHeight);
-    let nextId = full.nextSegmentId;
-    while (full.segments[full.segments.length - 1].index < initialRoom.summitHeight + 16) {
-      const last = full.segments[full.segments.length - 1];
-      full.segments.push(
-        generateNextSegment(nextId++, last.index + 1, last.branch, oppRng, initialRoom.summitHeight, 'duel')
-      );
-    }
-    full.nextSegmentId = nextId;
-    return full;
-  })());
+  const oppTreeRef = useRef(
+    (() => {
+      const oppRng = createSeededRng(initialRoom.seed);
+      const full = createInitialGameState('playing', oppRng, 'duel', initialRoom.summitHeight);
+      let nextId = full.nextSegmentId;
+      while (full.segments[full.segments.length - 1].index < initialRoom.summitHeight + 16) {
+        const last = full.segments[full.segments.length - 1];
+        full.segments.push(
+          generateNextSegment(nextId++, last.index + 1, last.branch, oppRng, initialRoom.summitHeight, 'duel')
+        );
+      }
+      full.nextSegmentId = nextId;
+      return full;
+    })()
+  );
+
+  const myNameRef = useRef(myName);
+  myNameRef.current = myName;
+
   const oppDataRef = useRef<{ height: number; side: Side; stunUntilMs: number; name: string }>({
     height: 0,
     side: 'left',
@@ -85,16 +179,135 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
     name: oppName,
   });
 
+  // Lane visual juice state matching solo modes (scarf, hop arc, squash-stretch, afterimages, particles)
+  const myVisRef = useRef<LaneVisual>(createLaneVisual());
+  const oppVisRef = useRef<LaneVisual>(createLaneVisual());
+  const virtualWRef = useRef(260);
+  const particlesRef = useRef<Particle[]>(
+    Array.from({ length: MAX_PARTICLES }, () => ({
+      active: false,
+      lane: 1,
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      size: 2,
+      life: 0,
+      maxLife: 0.4,
+      color: '#fff',
+    }))
+  );
+  const afterimagesRef = useRef<Afterimage[]>(
+    Array.from({ length: MAX_AFTERIMAGES }, () => ({
+      active: false,
+      lane: 1,
+      x: 0,
+      y: 0,
+      side: 'left' as Side,
+      life: 0,
+    }))
+  );
+  const floatTextsRef = useRef<FloatingText[]>(
+    Array.from({ length: MAX_FLOATING_TEXT }, () => ({
+      active: false,
+      lane: 1,
+      x: 0,
+      y: 0,
+      vy: -32,
+      text: '',
+      color: '#ffe066',
+      life: 0,
+      maxLife: 0.65,
+    }))
+  );
+
   const lastSyncRef = useRef(0);
   const shakeRef = useRef(0);
-  const scrollMyRef = useRef(0);
-  const scrollOppRef = useRef(0);
-  const myVisualXRef = useRef(-PLAYER_OFFSET_X);
-  const oppVisualXRef = useRef(-PLAYER_OFFSET_X);
   const lastCountdownRef = useRef('');
+  const trophySettledRef = useRef(false);
+  const forfeitedRef = useRef(false);
+  const countdownTimerRef = useRef<number | null>(null);
+
+  const spawnBurst = (lane: 0 | 1, x: number, y: number, count: number, colors: string[], speed: number) => {
+    let spawned = 0;
+    const pool = particlesRef.current;
+    for (let i = 0; i < pool.length && spawned < count; i++) {
+      const p = pool[i];
+      if (!p.active) {
+        const angle = Math.random() * Math.PI * 2;
+        const mag = speed * (0.35 + Math.random() * 0.75);
+        p.active = true;
+        p.lane = lane;
+        p.x = x;
+        p.y = y;
+        p.vx = Math.cos(angle) * mag;
+        p.vy = Math.sin(angle) * mag - 42;
+        p.size = Math.random() > 0.5 ? 3 : 2;
+        p.life = 0;
+        p.maxLife = 0.28 + Math.random() * 0.26;
+        p.color = colors[spawned % colors.length];
+        spawned++;
+      }
+    }
+  };
+
+  const spawnAfterimage = (lane: 0 | 1, x: number, y: number, side: Side) => {
+    const pool = afterimagesRef.current;
+    for (const img of pool) {
+      if (!img.active) {
+        img.active = true;
+        img.lane = lane;
+        img.x = x;
+        img.y = y;
+        img.side = side;
+        img.life = 0.22;
+        return;
+      }
+    }
+  };
+
+  const spawnFloatText = (lane: 0 | 1, x: number, y: number, text: string, color: string) => {
+    const pool = floatTextsRef.current;
+    for (const ft of pool) {
+      if (!ft.active) {
+        ft.active = true;
+        ft.lane = lane;
+        ft.x = x;
+        ft.y = y;
+        ft.vy = -36;
+        ft.text = text;
+        ft.color = color;
+        ft.life = 0;
+        ft.maxLife = 0.6;
+        return;
+      }
+    }
+  };
+
+  const triggerLaneHop = (lane: 0 | 1, vis: LaneVisual, prevSide: Side, nextSide: Side, combo: number) => {
+    const cx = Math.round(virtualWRef.current / 2);
+    const crossed = prevSide !== nextSide;
+    if (crossed || combo >= 2) {
+      spawnAfterimage(lane, cx + vis.visualX, LANE_PLAYER_Y, prevSide);
+    }
+    vis.jumpFromX = vis.visualX;
+    vis.jumpTargetX = nextSide === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X;
+    vis.jumpArc = 1;
+    vis.squashX = crossed ? 0.78 : 0.85;
+    vis.squashY = crossed ? 1.24 : 1.18;
+
+    const dustX = cx + (nextSide === 'left' ? -TRUNK_W / 2 - 2 : TRUNK_W / 2 + 2);
+    const palette = BIOME_PALETTES[lane === 1 ? localStateRef.current.biome : 'dusk'];
+    spawnBurst(lane, dustX, LANE_PLAYER_Y + 8, 5, [palette.barkHighlight, palette.leafLight, '#f8efd4'], 62);
+  };
 
   useEffect(() => {
     audioRef.current = new RetroAudioEngine(loadMuted());
+    return () => {
+      if (countdownTimerRef.current !== null) {
+        window.clearTimeout(countdownTimerRef.current);
+      }
+    };
   }, []);
 
   // Subscribe to Firestore room & players in real time
@@ -111,6 +324,16 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
     const unsubPlayers = subscribeDuelPlayers(initialRoom.roomId, (players: DuelPlayerData[]) => {
       for (const p of players) {
         if (p.uid !== myUid) {
+          const prev = oppDataRef.current;
+          if (p.height > prev.height) {
+            triggerLaneHop(0, oppVisRef.current, prev.side, p.side, p.height);
+          }
+          if (p.stunUntilMs > Date.now() && prev.stunUntilMs <= Date.now()) {
+            const cx = Math.round(virtualWRef.current / 2);
+            const hitX = cx + (p.side === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X);
+            oppVisRef.current.hitFlash = 0.09;
+            spawnBurst(0, hitX, LANE_PLAYER_Y - SEG_H + 8, 16, ['#7a4d32', '#ff6b6b', '#ffe58f'], 135);
+          }
           oppDataRef.current = {
             height: p.height,
             side: p.side,
@@ -128,6 +351,34 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
       unsubPlayers();
     };
   }, [initialRoom.roomId, myUid]);
+
+  // Settle Duel Kembar trophies (+20 win / -10 loss, min 0) EXACTLY ONCE when room finishes!
+  useEffect(() => {
+    if (room.status !== 'finished' || !room.winnerUid || trophySettledRef.current) return;
+    if (forfeitedRef.current) return; // forfeit already settled before leaving
+    trophySettledRef.current = true;
+
+    const storageKey = `kage_duel_settled_${room.roomId}_${myUid}`;
+    try {
+      if (window.localStorage.getItem(storageKey) === '1') {
+        const won = room.winnerUid === myUid;
+        setTrophyDelta(won ? DUEL_WIN_TROPHIES : -DUEL_LOSS_TROPHIES);
+        return;
+      }
+      window.localStorage.setItem(storageKey, '1');
+    } catch {
+      // ignore storage errors
+    }
+
+    const won = room.winnerUid === myUid;
+    setTrophyDelta(won ? DUEL_WIN_TROPHIES : -DUEL_LOSS_TROPHIES);
+    if (won) audioRef.current?.playVictory();
+    else audioRef.current?.playHitBranch();
+
+    void awardDuelTrophies(profile, won).then((nextTrophies) => {
+      onTrophiesUpdated(nextTrophies);
+    });
+  }, [room.status, room.winnerUid, room.roomId, myUid, onTrophiesUpdated, profile]);
 
   // Countdown tick synced to room.startedAtMs
   useEffect(() => {
@@ -150,14 +401,12 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
             localStateRef.current.timeElapsed = 0;
             void markDuelRoomPlaying(r.roomId);
           }
-          window.setTimeout(() => setCountdownLabel(''), 550);
+          countdownTimerRef.current = window.setTimeout(() => setCountdownLabel(''), 550);
         }
-      } else if (r.status === 'playing' && countdownLabel === 'GAS!') {
-        // let timeout clear
       }
     }, 100);
     return () => window.clearInterval(interval);
-  }, [countdownLabel]);
+  }, []);
 
   const syncMyState = (force = false) => {
     const now = performance.now();
@@ -175,19 +424,49 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
     });
   };
 
+  // Auto-end match and forfeit to opponent if leaving mid-duel!
+  const handleExitDuel = async () => {
+    const r = roomRef.current;
+    if (r.status === 'waiting') {
+      await cancelDuelRoom(r.roomId);
+    } else if ((r.status === 'playing' || r.status === 'countdown') && !trophySettledRef.current) {
+      forfeitedRef.current = true;
+      trophySettledRef.current = true;
+      const opponentUid = r.hostUid === myUid ? r.guestUid : r.hostUid;
+      if (opponentUid) {
+        await declareDuelWinner(r.roomId, opponentUid);
+        const nextTrophies = await awardDuelTrophies(profile, false);
+        onTrophiesUpdated(nextTrophies);
+      } else {
+        await cancelDuelRoom(r.roomId);
+      }
+    }
+    onLeave();
+  };
+
   const handleClimb = (side: Side) => {
     const r = roomRef.current;
-    if (r.status !== 'playing' && !(r.status === 'countdown' && r.startedAtMs && Date.now() >= r.startedAtMs)) {
+    if (
+      r.status !== 'playing' &&
+      !(r.status === 'countdown' && r.startedAtMs && Date.now() >= r.startedAtMs)
+    ) {
       return;
     }
     const st = localStateRef.current;
     if (st.phase !== 'playing' || st.stunRemaining > 0) return;
 
+    const prevSide = st.playerSide;
     const result = attemptClimb(st, side, localRngRef.current);
+    const cx = Math.round(virtualWRef.current / 2);
+
     if (result.stunned) {
       localStateRef.current = result.nextState;
+      myVisRef.current.hitFlash = 0.095;
       shakeRef.current = 1.0;
       setIsStunned(true);
+      const hitX = cx + (side === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X);
+      spawnBurst(1, hitX, LANE_PLAYER_Y - SEG_H + 8, 20, ['#7a4d32', '#3d2217', '#ff6b6b', '#ffe58f'], 150);
+      spawnFloatText(1, hitX, LANE_PLAYER_Y - 26, 'PUSING!', '#ff8787');
       audioRef.current?.playStun();
       syncMyState(true);
       return;
@@ -195,12 +474,27 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
 
     if (result.nextState === st) return;
 
+    triggerLaneHop(1, myVisRef.current, prevSide, side, result.nextState.comboCount);
     localStateRef.current = result.nextState;
     setMyHeight(result.nextState.height);
-    audioRef.current?.playClimb(result.nextState.comboCount, st.playerSide !== side);
+    audioRef.current?.playClimb(result.nextState.comboCount, prevSide !== side);
     shakeRef.current = Math.min(1, shakeRef.current + 0.14);
 
+    if (result.collectedCoin) {
+      const coinX = cx + (side === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X);
+      spawnBurst(1, coinX, LANE_PLAYER_Y - 10, 12, ['#ffd43b', '#fff9db', '#f59f00'], 105);
+      spawnFloatText(1, coinX, LANE_PLAYER_Y - 20, '+5', '#ffe066');
+      audioRef.current?.playCoin();
+    }
+
+    if (result.leveledUpCombo) {
+      const tx = cx + (side === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X);
+      spawnFloatText(1, tx, LANE_PLAYER_Y - 32, `x${result.nextState.comboMultiplier}!`, '#ff922b');
+      audioRef.current?.playComboUp(result.nextState.comboMultiplier);
+    }
+
     if (result.reachedSummit) {
+      spawnBurst(1, cx, LANE_PLAYER_Y - 16, 28, ['#ffd43b', '#fff9db', '#ff6b6b', '#51cf66'], 160);
       audioRef.current?.playVictory();
       syncMyState(true);
       void declareDuelWinner(r.roomId, myUid);
@@ -226,7 +520,7 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  // 60fps split-screen Canvas2D renderer
+  // 60fps vertical top/bottom split-screen Canvas2D renderer with full solo VFX
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -234,60 +528,141 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
     if (!ctx) return;
 
     const off = document.createElement('canvas');
-    off.width = VIRTUAL_W;
-    off.height = VIRTUAL_H;
     const octx = off.getContext('2d', { alpha: false });
     if (!octx) return;
+
+    const syncVirtualSize = () => {
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      const aspect = w / h;
+      const vw = Math.max(220, Math.min(620, Math.round(VIRTUAL_H * aspect)));
+      virtualWRef.current = vw;
+      if (off.width !== vw || off.height !== VIRTUAL_H) {
+        off.width = vw;
+        off.height = VIRTUAL_H;
+      }
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const targetW = Math.min(Math.round(w * dpr), 960);
+      const targetH = Math.min(Math.round(h * dpr), Math.round((h / w) * targetW));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      octx.imageSmoothingEnabled = false;
+      ctx.imageSmoothingEnabled = false;
+    };
+
+    syncVirtualSize();
 
     let rafId = 0;
     let lastTs = performance.now();
     let time = 0;
     let uiTimer = 0;
 
+    const stepVisual = (vis: LaneVisual, targetH: number, side: Side, dt: number) => {
+      const targetScroll = targetH * SEG_H;
+      vis.scrollY += (targetScroll - vis.scrollY) * Math.min(1, dt * 18);
+
+      if (vis.jumpArc > 0) {
+        vis.jumpArc = Math.max(0, vis.jumpArc - dt * 11);
+        const t = 1 - vis.jumpArc;
+        const eased = 1 - (1 - t) * (1 - t);
+        vis.visualX = vis.jumpFromX + (vis.jumpTargetX - vis.jumpFromX) * eased;
+      } else {
+        vis.visualX += (vis.jumpTargetX - vis.visualX) * Math.min(1, dt * 22);
+      }
+
+      vis.squashX += (1 - vis.squashX) * Math.min(1, dt * 16);
+      vis.squashY += (1 - vis.squashY) * Math.min(1, dt * 16);
+      if (vis.hitFlash > 0) vis.hitFlash = Math.max(0, vis.hitFlash - dt);
+
+      const cx = Math.round(virtualWRef.current / 2);
+      const ninjaX = cx + vis.visualX;
+      const ninjaY = LANE_PLAYER_Y - Math.sin(vis.jumpArc * Math.PI) * 6;
+      const scarfDir = side === 'left' ? -1 : 1;
+      const scarf = vis.scarf;
+      if (scarf.length > 0) {
+        scarf[0].x = ninjaX + scarfDir * 5;
+        scarf[0].y = ninjaY - 6;
+        for (let i = 1; i < scarf.length; i++) {
+          const prev = scarf[i - 1];
+          const curr = scarf[i];
+          const windX = (scarfDir * 16 + Math.sin(time * 9 + i * 0.9) * 14) * dt;
+          const windY = (14 + Math.cos(time * 7 + i * 0.8) * 9) * dt;
+          curr.x += (prev.x - curr.x) * Math.min(1, dt * 22) + windX * 0.35;
+          curr.y += (prev.y - curr.y) * Math.min(1, dt * 22) + windY * 0.35;
+          const dx = curr.x - prev.x;
+          const dy = curr.y - prev.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 4.0 && dist > 0.001) {
+            curr.x = prev.x + (dx / dist) * 4.0;
+            curr.y = prev.y + (dy / dist) * 4.0;
+          }
+        }
+      }
+    };
+
     const drawLane = (
-      xOffset: number,
+      laneIdx: 0 | 1,
+      yOffset: number,
       state: CoreGameState,
-      scrollPx: number,
-      playerX: number,
+      vis: LaneVisual,
       playerSide: Side,
       stunActive: boolean,
       stunRatio: number,
+      nickname: string,
       isMe: boolean
     ) => {
+      const vw = virtualWRef.current;
       const palette = BIOME_PALETTES[state.biome];
-      const cx = HALF_W / 2;
+      const cx = Math.round(vw / 2);
 
       octx.save();
       octx.beginPath();
-      octx.rect(xOffset, 0, HALF_W, VIRTUAL_H);
+      octx.rect(0, yOffset, vw, HALF_H);
       octx.clip();
-      octx.translate(xOffset, 0);
+      octx.translate(0, yOffset);
 
       if (isMe && shakeRef.current > 0.05) {
-        const mag = shakeRef.current * shakeRef.current * 5;
-        octx.translate(Math.round((Math.random() * 2 - 1) * mag), Math.round((Math.random() * 2 - 1) * mag));
+        const mag = shakeRef.current * shakeRef.current * 4.5;
+        octx.translate(
+          Math.round((Math.random() * 2 - 1) * mag),
+          Math.round((Math.random() * 2 - 1) * mag)
+        );
       }
 
-      drawRetroBackground(octx, HALF_W, VIRTUAL_H, scrollPx, time, palette, state.biome, -10);
+      drawRetroBackground(octx, vw, HALF_H, vis.scrollY, time, palette, state.biome, -14);
 
       // Trunk
       for (const seg of state.segments) {
-        const segY = Math.round(PLAYER_SCREEN_Y - (seg.index * SEG_H - scrollPx) - SEG_H / 2);
-        if (segY > VIRTUAL_H + SEG_H || segY < -SEG_H * 2) continue;
+        const segY = Math.round(LANE_PLAYER_Y - (seg.index * SEG_H - vis.scrollY) - SEG_H / 2);
+        if (segY > HALF_H + SEG_H || segY < -SEG_H * 2) continue;
         drawTrunkSegment(octx, cx, segY, TRUNK_W, SEG_H, seg.barkVariant, palette, seg.index);
       }
 
-      const baseY = Math.round(PLAYER_SCREEN_Y + scrollPx + SEG_H / 2);
-      drawForestGround(octx, HALF_W, VIRTUAL_H, cx, baseY, TRUNK_W, palette, time);
+      const baseY = Math.round(LANE_PLAYER_Y + vis.scrollY + SEG_H / 2);
+      drawForestGround(octx, vw, HALF_H, cx, baseY, TRUNK_W, palette, time);
 
       // Branches & coins
       for (const seg of state.segments) {
-        const segY = Math.round(PLAYER_SCREEN_Y - (seg.index * SEG_H - scrollPx) - SEG_H / 2);
-        if (segY > VIRTUAL_H + SEG_H || segY < -SEG_H * 2) continue;
+        const segY = Math.round(LANE_PLAYER_Y - (seg.index * SEG_H - vis.scrollY) - SEG_H / 2);
+        if (segY > HALF_H + SEG_H || segY < -SEG_H * 2) continue;
 
         if (seg.branch !== 'none') {
           const isDanger = isMe && seg.index === state.playerIndex + 1;
-          drawBranch(octx, cx, segY, TRUNK_W, SEG_H, seg.branch, seg.branchStyle, palette, time, isDanger ? 1 : 0);
+          drawBranch(
+            octx,
+            cx,
+            segY,
+            TRUNK_W,
+            SEG_H,
+            seg.branch,
+            seg.branchStyle,
+            palette,
+            time,
+            isDanger ? 1 : 0
+          );
         }
         if (seg.coin) {
           const coinX = cx + (seg.coin === 'left' ? -PLAYER_OFFSET_X - 2 : PLAYER_OFFSET_X + 2);
@@ -295,38 +670,124 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
         }
       }
 
-      // Summit finish torii banner!
+      // Summit finish torii banner
       const targetH = roomRef.current.summitHeight;
-      const summitY = Math.round(PLAYER_SCREEN_Y - (targetH * SEG_H - scrollPx) - 6);
-      if (summitY > -40 && summitY < VIRTUAL_H + 40) {
+      const summitY = Math.round(LANE_PLAYER_Y - (targetH * SEG_H - vis.scrollY) - 6);
+      if (summitY > -40 && summitY < HALF_H + 40) {
         drawSummitBanner(octx, cx, summitY);
       }
 
-      // Ninja sprite
-      const nx = cx + playerX;
-      const ny = PLAYER_SCREEN_Y + (stunActive ? Math.round(Math.sin(time * 28) * 1.5) : 0);
-      drawNinjaSprite(octx, nx, ny, playerSide, 0.96, 0.96, 0, stunActive ? 'ko' : 'cling', false, time);
+      // Safe-step chevron arrows on first 3 climbs of player's lane
+      if (isMe && roomRef.current.status === 'playing' && state.height < 3) {
+        const nextSeg = state.segments.find((s) => s.index === state.playerIndex + 1);
+        if (nextSeg) {
+          const bob = Math.round(Math.sin(time * 8) * 2);
+          const arrowY = LANE_PLAYER_Y - SEG_H + bob + 2;
+          if (nextSeg.branch !== 'left') drawPixelArrow(octx, cx - PLAYER_OFFSET_X - 2, arrowY, 'left');
+          if (nextSeg.branch !== 'right') drawPixelArrow(octx, cx + PLAYER_OFFSET_X + 2, arrowY, 'right');
+        }
+      }
 
-      // Spinning pixel dizzy stars above head during 1-second stun!
+      // Dash shadow afterimages matching solo mode!
+      for (const img of afterimagesRef.current) {
+        if (!img.active || img.lane !== laneIdx) continue;
+        octx.save();
+        octx.globalAlpha = Math.max(0, img.life * 2.1);
+        drawNinjaSprite(octx, img.x, img.y, img.side, 0.96, 0.96, 0, 'leap', true, time);
+        octx.restore();
+      }
+
+      // Flowing crimson scarf ribbon behind ninja!
+      for (let i = vis.scarf.length - 1; i >= 1; i--) {
+        const node = vis.scarf[i];
+        const sz = i < 3 ? 4 : i < 5 ? 3 : 2;
+        octx.fillStyle = isMe
+          ? i % 2 === 0
+            ? '#e03131'
+            : '#ff6b6b'
+          : i % 2 === 0
+            ? '#4dabf7'
+            : '#a5d8ff';
+        octx.fillRect(Math.round(node.x - sz / 2), Math.round(node.y - sz / 2), sz, sz);
+      }
+
+      // Ninja sprite with hop arc + squash & stretch
+      const nx = cx + vis.visualX;
+      const ny =
+        LANE_PLAYER_Y -
+        Math.sin(vis.jumpArc * Math.PI) * 6 +
+        (stunActive ? Math.round(Math.sin(time * 28) * 1.5) : 0);
+      const pose = stunActive ? 'ko' : vis.jumpArc > 0.25 ? 'leap' : 'cling';
+      drawNinjaSprite(
+        octx,
+        nx,
+        ny,
+        playerSide,
+        vis.squashX * 0.96,
+        vis.squashY * 0.96,
+        0,
+        pose,
+        vis.hitFlash > 0,
+        time
+      );
+
+      // Spinning pixel dizzy stars during 1-second stun
       if (stunActive) {
         drawDizzyStars(octx, nx, ny - 18, time);
-        // Compact stun countdown bar below ninja
         octx.fillStyle = '#120b1c';
         octx.fillRect(Math.round(nx - 14), Math.round(ny + 18), 28, 5);
         octx.fillStyle = '#ffd43b';
         octx.fillRect(Math.round(nx - 13), Math.round(ny + 19), Math.round(26 * stunRatio), 3);
       }
 
+      // Crisp nickname directly above each ninja's head (DUEL ONLY!)
+      drawNicknameTag(
+        octx,
+        nx,
+        ny - (stunActive ? 30 : 22),
+        nickname,
+        isMe ? '#ffd43b' : '#ff8787'
+      );
+
+      // Pooled burst particles
+      for (const p of particlesRef.current) {
+        if (!p.active || p.lane !== laneIdx) continue;
+        octx.globalAlpha = Math.max(0, 1 - p.life / p.maxLife);
+        octx.fillStyle = p.color;
+        octx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+      }
+      octx.globalAlpha = 1;
+
+      // Floating text callouts (+5, x2!, PUSING!)
+      octx.font = 'bold 7px "Press Start 2P", monospace';
+      octx.textAlign = 'center';
+      for (const ft of floatTextsRef.current) {
+        if (!ft.active || ft.lane !== laneIdx) continue;
+        octx.globalAlpha = Math.max(0, 1 - ft.life / ft.maxLife);
+        octx.fillStyle = '#120b1c';
+        octx.fillText(ft.text, Math.round(ft.x + 1), Math.round(ft.y + 1));
+        octx.fillStyle = ft.color;
+        octx.fillText(ft.text, Math.round(ft.x), Math.round(ft.y));
+      }
+      octx.globalAlpha = 1;
+
+      // Impact white flash
+      if (vis.hitFlash > 0.045) {
+        octx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+        octx.fillRect(0, 0, vw, HALF_H);
+      }
+
       octx.restore();
     };
 
     const renderLoop = (now: number) => {
+      syncVirtualSize();
+
       const dt = Math.min(Math.max((now - lastTs) / 1000, 0), 0.05);
       lastTs = now;
       time += dt;
       shakeRef.current = Math.max(0, shakeRef.current - dt * 3);
 
-      // Update local state timer & stun countdown
       if (roomRef.current.status === 'playing') {
         const prevStun = localStateRef.current.stunRemaining;
         localStateRef.current = tickComboTimer(localStateRef.current, dt);
@@ -340,70 +801,80 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
         }
       }
 
-      // Opponent deterministic tree is already pre-built from the exact same seed!
       const opp = oppDataRef.current;
       const oppTree = oppTreeRef.current;
 
-      // Smooth interpolation
-      const myTargetScroll = localStateRef.current.height * SEG_H;
-      scrollMyRef.current += (myTargetScroll - scrollMyRef.current) * Math.min(1, dt * 18);
-      const oppTargetScroll = opp.height * SEG_H;
-      scrollOppRef.current += (oppTargetScroll - scrollOppRef.current) * Math.min(1, dt * 14);
+      stepVisual(myVisRef.current, localStateRef.current.height, localStateRef.current.playerSide, dt);
+      stepVisual(oppVisRef.current, opp.height, opp.side, dt);
 
-      const myTargetX = localStateRef.current.playerSide === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X;
-      myVisualXRef.current += (myTargetX - myVisualXRef.current) * Math.min(1, dt * 22);
-      const oppTargetX = opp.side === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X;
-      oppVisualXRef.current += (oppTargetX - oppVisualXRef.current) * Math.min(1, dt * 18);
+      for (const p of particlesRef.current) {
+        if (!p.active) continue;
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          p.active = false;
+          continue;
+        }
+        p.vy += 220 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+      }
+      for (const img of afterimagesRef.current) {
+        if (!img.active) continue;
+        img.life -= dt;
+        if (img.life <= 0) img.active = false;
+      }
+      for (const ft of floatTextsRef.current) {
+        if (!ft.active) continue;
+        ft.life += dt;
+        if (ft.life >= ft.maxLife) {
+          ft.active = false;
+          continue;
+        }
+        ft.y += ft.vy * dt;
+      }
 
       const myStun = localStateRef.current.stunRemaining;
       const oppStunMsLeft = Math.max(0, opp.stunUntilMs - Date.now());
 
-      // Draw left half (ME) & right half (OPPONENT)
+      // TOP HALF: OPPONENT (LAWAN)
       drawLane(
         0,
-        localStateRef.current,
-        scrollMyRef.current,
-        myVisualXRef.current,
-        localStateRef.current.playerSide,
-        myStun > 0,
-        Math.min(1, myStun / DUEL_STUN_SECONDS),
-        true
-      );
-      drawLane(
-        HALF_W,
+        0,
         {
           ...oppTree,
           playerIndex: opp.height,
           height: opp.height,
           biome: opp.height >= 120 ? 'crimson' : opp.height >= 50 ? 'moonlit' : 'dusk',
         },
-        scrollOppRef.current,
-        oppVisualXRef.current,
+        oppVisRef.current,
         opp.side,
         oppStunMsLeft > 0,
         Math.min(1, oppStunMsLeft / 1000),
+        opp.name || 'Lawan',
         false
       );
 
-      // Center crisp golden split-screen divider
-      octx.fillStyle = '#0d0814';
-      octx.fillRect(HALF_W - 3, 0, 6, VIRTUAL_H);
-      octx.fillStyle = '#d4a359';
-      octx.fillRect(HALF_W - 1, 0, 2, VIRTUAL_H);
+      // BOTTOM HALF: LOCAL PLAYER (KAMU)
+      drawLane(
+        1,
+        HALF_H,
+        localStateRef.current,
+        myVisRef.current,
+        localStateRef.current.playerSide,
+        myStun > 0,
+        Math.min(1, myStun / DUEL_STUN_SECONDS),
+        myNameRef.current || 'Kamu',
+        true
+      );
 
-      // Blit sharp nearest-neighbor to display canvas (capped to CSS pixels for smooth 60fps on phones)
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
-      if (w > 0 && h > 0) {
-        const targetW = Math.min(w, 960);
-        const targetH = Math.min(h, Math.round((h / w) * targetW));
-        if (canvas.width !== targetW || canvas.height !== targetH) {
-          canvas.width = targetW;
-          canvas.height = targetH;
-        }
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(off, 0, 0, VIRTUAL_W, VIRTUAL_H, 0, 0, targetW, targetH);
-      }
+      // Crisp horizontal golden split-screen divider
+      const vw = virtualWRef.current;
+      octx.fillStyle = '#0d0814';
+      octx.fillRect(0, HALF_H - 3, vw, 6);
+      octx.fillStyle = '#d4a359';
+      octx.fillRect(0, HALF_H - 1, vw, 2);
+
+      ctx.drawImage(off, 0, 0, vw, VIRTUAL_H, 0, 0, canvas.width, canvas.height);
 
       rafId = requestAnimationFrame(renderLoop);
     };
@@ -419,23 +890,58 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
   const isFinished = room.status === 'finished';
 
   return (
-    <div className="relative h-dvh w-screen overflow-hidden bg-[#161124]">
+    <div className="fixed inset-0 z-50 h-dvh w-screen overflow-hidden bg-[#161124]">
       <canvas ref={canvasRef} className="pixel-canvas block h-full w-full" />
       <div className="scanline-overlay pointer-events-none absolute inset-0" aria-hidden="true" />
 
-      {/* Top Split-Screen Duel HUD */}
-      <div className="pointer-events-none fixed inset-x-0 top-0 z-10 grid grid-cols-2 gap-3 p-3 sm:p-4">
-        {/* Left: Me */}
-        <div className="flex flex-col gap-1 pr-2">
-          <div className="flex items-baseline justify-between">
-            <span className="text-stroke-sm truncate text-xs sm:text-sm font-bold text-[#ffd43b]">
+      {/* Top Lane HUD — OPPONENT */}
+      <div className="pointer-events-none fixed inset-x-0 top-0 z-10 flex items-start justify-between gap-2 p-2.5 sm:p-4">
+        <div className="flex w-44 sm:w-56 flex-col gap-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-stroke-sm truncate text-[11px] sm:text-xs font-bold text-[#ff8787]">
+              {oppName} (LAWAN)
+            </span>
+            <span className="font-pixel text-stroke-dark tabular-nums text-xs sm:text-sm text-[#fff9e6]">
+              {oppHeight}/{summit}m
+            </span>
+          </div>
+          <div className="h-2.5 w-full border-2 border-[#0d0814] bg-[#1a1026]">
+            <div
+              className="h-full w-full origin-left bg-[#ff6b6b]"
+              style={{ transform: `scaleX(${oppPct / 100})` }}
+            />
+          </div>
+        </div>
+
+        {/* Timer + exit button cleanly top-right */}
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <div className="font-pixel text-stroke-sm bg-[#181124]/90 border-2 border-[#d4a359] px-2 py-1 text-[10px] tabular-nums text-[#fff9e6]">
+            {formatRaceTime(elapsedMs)}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void handleExitDuel();
+            }}
+            className="pixel-btn font-pixel cursor-pointer bg-[#2a213d] px-2 py-1 text-[9px] text-[#f8efd4]"
+          >
+            KELUAR
+          </button>
+        </div>
+      </div>
+
+      {/* Bottom Lane HUD — YOU */}
+      <div className="pointer-events-none fixed inset-x-0 top-1/2 z-10 flex items-start justify-between p-2.5 pt-2.5 sm:p-4">
+        <div className="flex w-44 sm:w-56 flex-col gap-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-stroke-sm truncate text-[11px] sm:text-xs font-bold text-[#ffd43b]">
               {myName} (KAMU)
             </span>
-            <span className="font-pixel text-stroke-dark tabular-nums text-sm sm:text-lg text-[#fff9e6]">
+            <span className="font-pixel text-stroke-dark tabular-nums text-xs sm:text-sm text-[#fff9e6]">
               {myHeight}/{summit}m
             </span>
           </div>
-          <div className="h-3 w-full border-2 border-[#0d0814] bg-[#1a1026]">
+          <div className="h-2.5 w-full border-2 border-[#0d0814] bg-[#1a1026]">
             <div
               className="h-full w-full origin-left bg-[#ffd43b]"
               style={{ transform: `scaleX(${myPct / 100})` }}
@@ -447,38 +953,6 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
             </span>
           )}
         </div>
-
-        {/* Right: Opponent */}
-        <div className="flex flex-col gap-1 pl-2">
-          <div className="flex items-baseline justify-between">
-            <span className="font-pixel text-stroke-dark tabular-nums text-sm sm:text-lg text-[#fff9e6]">
-              {oppHeight}/{summit}m
-            </span>
-            <span className="text-stroke-sm truncate text-xs sm:text-sm font-bold text-[#ff8787]">
-              {oppName}
-            </span>
-          </div>
-          <div className="h-3 w-full border-2 border-[#0d0814] bg-[#1a1026]">
-            <div
-              className="h-full w-full origin-right bg-[#ff6b6b]"
-              style={{ transform: `scaleX(${oppPct / 100})` }}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Center room timer & exit button */}
-      <div className="pointer-events-auto fixed left-1/2 top-14 sm:top-4 z-20 flex -translate-x-1/2 items-center gap-2">
-        <div className="font-pixel text-stroke-sm bg-[#181124]/85 border-2 border-[#d4a359] px-2.5 py-1 text-[10px] tabular-nums text-[#fff9e6]">
-          {formatRaceTime(elapsedMs)}
-        </div>
-        <button
-          type="button"
-          onClick={onLeave}
-          className="pixel-btn font-pixel cursor-pointer bg-[#2a213d] px-2.5 py-1 text-[9px] text-[#f8efd4]"
-        >
-          KELUAR
-        </button>
       </div>
 
       {/* Big Retro Countdown Overlay */}
@@ -490,7 +964,7 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
         </div>
       )}
 
-      {/* Bottom tactile KIRI / KANAN controls — comfortable centered thumb grip in split-screen */}
+      {/* Bottom tactile KIRI / KANAN controls */}
       {!isFinished && (
         <div className="pointer-events-auto fixed inset-x-0 bottom-0 z-10 flex items-end justify-center gap-4 sm:gap-8 p-3 pb-4 sm:p-5">
           <button
@@ -525,10 +999,10 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
         </div>
       )}
 
-      {/* Duel Winner / Result Modal */}
+      {/* Duel Winner / Result Modal with Trophy Delta */}
       {isFinished && (
         <div
-          className="fixed inset-0 z-30 flex items-center justify-center bg-[#0d0816]/80 p-4"
+          className="fixed inset-0 z-30 flex items-center justify-center bg-[#0d0816]/82 p-4"
           role="dialog"
           aria-modal="true"
         >
@@ -542,9 +1016,22 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
             </h2>
             <p className="text-sm font-semibold text-[#f8efd4]">
               {didIWin
-                ? `Kamu menaklukkan puncak ${summit}m lebih dulu dari ${oppName}!`
-                : `${oppName} mencapai puncak ${summit}m lebih dulu.`}
+                ? oppHeight < summit
+                  ? `Lawan keluar — kamu menang Duel Kembar!`
+                  : `Kamu menaklukkan puncak ${summit}m lebih dulu dari ${oppName}!`
+                : `${oppName} memenangkan Duel Kembar.`}
             </p>
+            {trophyDelta !== null && (
+              <div
+                className={`font-pixel border-2 px-4 py-2 text-xs tabular-nums ${
+                  trophyDelta >= 0
+                    ? 'border-[#ffd43b] bg-[#36270e] text-[#ffd43b]'
+                    : 'border-[#ff6b6b] bg-[#361116] text-[#ff8787]'
+                }`}
+              >
+                {trophyDelta >= 0 ? `+${trophyDelta} TROFI` : `${trophyDelta} TROFI`}
+              </div>
+            )}
             <div className="grid w-full grid-cols-2 gap-3 border-y-2 border-[#3b242e] py-3">
               <div>
                 <div className="text-[10px] font-bold text-[#d4a359]">KAMU</div>
@@ -564,7 +1051,7 @@ export const DuelArena: React.FC<DuelArenaProps> = ({ room: initialRoom, myUid, 
               onClick={onLeave}
               className="pixel-btn font-pixel w-full cursor-pointer bg-[#d93829] py-3.5 text-xs text-[#fff9e6]"
             >
-              KEMBALI KE LOBI
+              KEMBALI KE UTAMA
             </button>
           </div>
         </div>

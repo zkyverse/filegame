@@ -1,5 +1,4 @@
 import {
-  addDoc,
   collection,
   doc,
   getDoc,
@@ -13,7 +12,9 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { OperationType, db, handleFirestoreError } from '../firebase';
+import { OperationType, auth, db, handleFirestoreError } from '../firebase';
+import { rankLeaderboard, rankRushLeaderboard } from '../game/logic';
+import { getTitleRank } from '../game/ranks';
 import { BiomeId, LeaderboardEntry, RushLeaderboardEntry, Side } from '../game/types';
 
 export const SUMMIT_RUSH_HEIGHT = 80;
@@ -57,7 +58,47 @@ function generateSeed(): number {
   return Math.floor(100000 + Math.random() * 89999999);
 }
 
-// --- Cloud Leaderboards ---
+async function enrichEntriesWithLiveTitles<
+  T extends { uid?: string; name: string; title?: string; isGameMaster?: boolean }
+>(entries: T[]): Promise<T[]> {
+  if (!auth.currentUser || entries.length === 0) {
+    return entries;
+  }
+
+  const uidSet = new Set<string>();
+  for (const e of entries) {
+    if (e.uid) uidSet.add(e.uid);
+  }
+  if (uidSet.size === 0) return entries;
+
+  const profileMap = new Map<string, { title: string; isGameMaster: boolean }>();
+  await Promise.all(
+    Array.from(uidSet).map(async (uid) => {
+      try {
+        const snap = await getDoc(doc(db, 'users', uid, 'public', 'profile'));
+        if (!snap.exists()) return;
+        const data = snap.data();
+        const isGM = Boolean(data.isGameMaster);
+        const rank = getTitleRank(Number(data.trophies || 0), isGM);
+        profileMap.set(uid, { title: rank.label, isGameMaster: isGM });
+      } catch {
+        // Ignore single profile read failure and keep stored title fallback
+      }
+    })
+  );
+
+  return entries.map((entry) => {
+    const live = entry.uid ? profileMap.get(entry.uid) : undefined;
+    if (!live) return entry;
+    return {
+      ...entry,
+      title: live.title,
+      isGameMaster: live.isGameMaster,
+    };
+  });
+}
+
+// --- Cloud Leaderboards (Always Top 10 Unique Players, Personal Best Only) ---
 export async function fetchCloudClassicLeaderboard(): Promise<LeaderboardEntry[]> {
   const path = 'scores_classic';
   try {
@@ -65,21 +106,28 @@ export async function fetchCloudClassicLeaderboard(): Promise<LeaderboardEntry[]
       collection(db, path),
       where('score', '>=', 1),
       orderBy('score', 'desc'),
-      limit(15)
+      limit(50)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    const raw: LeaderboardEntry[] = snap.docs.map((d) => {
       const data = d.data();
+      const isGameMaster = Boolean(data.isGameMaster);
+      const rawTitle = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined;
       return {
         id: d.id,
+        uid: typeof data.uid === 'string' ? data.uid : undefined,
         name: String(data.playerName || 'NINJA'),
         score: Number(data.score || 0),
         height: Number(data.height || 0),
         bestCombo: Number(data.bestCombo || 0),
         biome: (data.biome === 'moonlit' || data.biome === 'crimson' ? data.biome : 'dusk') as BiomeId,
+        title: rawTitle,
+        isGameMaster,
         createdAt: data.createdAt?.toMillis?.() ?? Date.now(),
       };
     });
+    const deduped = rankLeaderboard(raw, 10);
+    return await enrichEntriesWithLiveTitles(deduped);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -92,45 +140,70 @@ export async function submitCloudClassicScore(payload: {
   height: number;
   bestCombo: number;
   biome: BiomeId;
-}): Promise<string> {
-  const path = 'scores_classic';
+  title?: string;
+  isGameMaster?: boolean;
+}): Promise<{ id: string; updated: boolean }> {
+  const path = `scores_classic/${payload.uid}`;
+  const docRef = doc(db, 'scores_classic', payload.uid);
+  const safeScore = Math.min(500000, Math.max(1, Math.round(payload.score)));
   try {
-    const ref = await addDoc(collection(db, path), {
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      const existingScore = Number(existingSnap.data().score || 0);
+      if (safeScore <= existingScore) {
+        return { id: payload.uid, updated: false };
+      }
+    }
+
+    const safeTitle = (payload.title || (payload.isGameMaster ? 'Game Master' : 'Pemula Bayangan'))
+      .trim()
+      .slice(0, 24);
+
+    await setDoc(docRef, {
       uid: payload.uid,
       playerName: payload.playerName.trim().slice(0, 16) || 'NINJA',
-      score: Math.min(500000, Math.max(1, Math.round(payload.score))),
+      score: safeScore,
       height: Math.min(50000, Math.max(1, Math.round(payload.height))),
       bestCombo: Math.min(50000, Math.max(0, Math.round(payload.bestCombo))),
       biome: payload.biome,
+      title: safeTitle,
+      isGameMaster: Boolean(payload.isGameMaster),
       createdAt: serverTimestamp(),
     });
-    return ref.id;
+    return { id: payload.uid, updated: true };
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 export async function fetchCloudRushLeaderboard(): Promise<RushLeaderboardEntry[]> {
   const path = 'scores_rush';
   try {
+    // Query equality filter only (no composite index required), then deduplicate & sort fastest Top 10
     const q = query(
       collection(db, path),
       where('height', '==', SUMMIT_RUSH_HEIGHT),
-      orderBy('timeMs', 'asc'),
-      limit(15)
+      limit(50)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    const raw: RushLeaderboardEntry[] = snap.docs.map((d) => {
       const data = d.data();
+      const isGameMaster = Boolean(data.isGameMaster);
+      const rawTitle = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined;
       return {
         id: d.id,
+        uid: typeof data.uid === 'string' ? data.uid : undefined,
         name: String(data.playerName || 'NINJA'),
         timeMs: Number(data.timeMs || 60000),
         height: Number(data.height || SUMMIT_RUSH_HEIGHT),
         bestCombo: Number(data.bestCombo || 0),
+        title: rawTitle,
+        isGameMaster,
         createdAt: data.createdAt?.toMillis?.() ?? Date.now(),
       };
     });
+    const deduped = rankRushLeaderboard(raw, 10);
+    return await enrichEntriesWithLiveTitles(deduped);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -141,20 +214,38 @@ export async function submitCloudRushScore(payload: {
   playerName: string;
   timeMs: number;
   bestCombo: number;
-}): Promise<string> {
-  const path = 'scores_rush';
+  title?: string;
+  isGameMaster?: boolean;
+}): Promise<{ id: string; updated: boolean }> {
+  const path = `scores_rush/${payload.uid}`;
+  const docRef = doc(db, 'scores_rush', payload.uid);
+  const safeTimeMs = Math.min(600000, Math.max(1000, Math.round(payload.timeMs)));
   try {
-    const ref = await addDoc(collection(db, path), {
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      const existingTimeMs = Number(existingSnap.data().timeMs || 600000);
+      if (safeTimeMs >= existingTimeMs) {
+        return { id: payload.uid, updated: false };
+      }
+    }
+
+    const safeTitle = (payload.title || (payload.isGameMaster ? 'Game Master' : 'Pemula Bayangan'))
+      .trim()
+      .slice(0, 24);
+
+    await setDoc(docRef, {
       uid: payload.uid,
       playerName: payload.playerName.trim().slice(0, 16) || 'NINJA',
-      timeMs: Math.min(600000, Math.max(1000, Math.round(payload.timeMs))),
+      timeMs: safeTimeMs,
       height: SUMMIT_RUSH_HEIGHT,
       bestCombo: Math.min(5000, Math.max(0, Math.round(payload.bestCombo))),
+      title: safeTitle,
+      isGameMaster: Boolean(payload.isGameMaster),
       createdAt: serverTimestamp(),
     });
-    return ref.id;
+    return { id: payload.uid, updated: true };
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 

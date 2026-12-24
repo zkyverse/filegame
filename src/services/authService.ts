@@ -2,16 +2,15 @@ import {
   User,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
-  reload,
-  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   updateProfile,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { OperationType, auth, db, googleProvider, handleFirestoreError } from '../firebase';
+import { applyDuelTrophyDelta, isGameMasterAccount } from '../game/ranks';
 
 export interface PlayerProfile {
   uid: string;
@@ -19,10 +18,18 @@ export interface PlayerProfile {
   usernameLower: string;
   displayName: string;
   email: string;
-  emailVerified: boolean;
+  trophies: number;
+  isGameMaster: boolean;
 }
 
 const LOCAL_ID_EMAIL_MAP_KEY = 'kage_climb_id_email_map_v1';
+
+// Prevents onAuthStateChanged from racing with explicit registration/login writes
+let explicitAuthInProgress = false;
+
+export function isExplicitAuthInProgress(): boolean {
+  return explicitAuthInProgress;
+}
 
 function loadIdEmailMap(): Record<string, string> {
   try {
@@ -57,21 +64,45 @@ export function isValidNinjaIdFormat(id: string): boolean {
 }
 
 export function friendlyAuthError(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
   const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes('auth/email-already-in-use')) return 'Email sudah terdaftar. Silakan masuk.';
-  if (msg.includes('auth/invalid-email')) return 'Format email tidak valid.';
-  if (msg.includes('auth/weak-password')) return 'Kata sandi minimal 6 karakter.';
-  if (msg.includes('auth/user-not-found') || msg.includes('auth/invalid-credential')) {
+  const combined = `${code} ${msg}`;
+
+  if (combined.includes('auth/email-already-in-use')) return 'Email sudah terdaftar. Silakan masuk.';
+  if (combined.includes('auth/invalid-email')) return 'Format email tidak valid.';
+  if (combined.includes('auth/weak-password')) return 'Kata sandi minimal 6 karakter.';
+  if (combined.includes('auth/user-not-found') || combined.includes('auth/invalid-credential')) {
     return 'Email/ID atau kata sandi salah.';
   }
-  if (msg.includes('auth/wrong-password')) return 'Kata sandi salah.';
-  if (msg.includes('auth/popup-closed-by-user')) return 'Login Google dibatalkan.';
-  if (msg.includes('auth/operation-not-allowed')) {
-    return 'Login Email/Password belum diaktifkan di Firebase Console.';
+  if (combined.includes('auth/wrong-password')) return 'Kata sandi salah.';
+  if (combined.includes('auth/popup-closed-by-user')) return 'Login Google dibatalkan.';
+  if (combined.includes('auth/popup-blocked')) {
+    return 'Pop-up login diblokir browser. Izinkan pop-up lalu coba lagi.';
   }
-  if (msg.includes('auth/too-many-requests')) return 'Terlalu banyak percobaan. Coba lagi sebentar.';
-  if (msg.includes('ID Ninja sudah dipakai')) return 'ID Ninja sudah dipakai. Pilih ID lain.';
-  return 'Terjadi kesalahan autentikasi. Silakan coba lagi.';
+  if (combined.includes('auth/unauthorized-domain')) {
+    return 'Domain aplikasi belum diizinkan di Firebase Console (Authentication → Settings).';
+  }
+  if (combined.includes('auth/operation-not-allowed')) {
+    return 'Login Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method).';
+  }
+  if (combined.includes('auth/network-request-failed')) {
+    return 'Koneksi jaringan bermasalah. Periksa internet lalu coba lagi.';
+  }
+  if (combined.includes('auth/too-many-requests')) return 'Terlalu banyak percobaan. Coba lagi sebentar.';
+  if (combined.includes('permission-denied') || combined.includes('Missing or insufficient permissions')) {
+    return 'Akses database ditolak. Coba keluar lalu masuk kembali.';
+  }
+  if (combined.includes('ID Ninja sudah dipakai')) return 'ID Ninja sudah dipakai. Pilih ID lain.';
+  if (
+    !msg.includes('Firebase:') &&
+    !msg.trim().startsWith('{') &&
+    msg.trim().length > 0 &&
+    msg.trim().length < 120
+  ) {
+    return msg;
+  }
+  return 'Gagal masuk/mendaftar. Periksa data atau coba lagi sebentar.';
 }
 
 export function subscribeAuthState(cb: (user: User | null) => void): () => void {
@@ -81,6 +112,7 @@ export function subscribeAuthState(cb: (user: User | null) => void): () => void 
 export async function ensureUserProfile(user: User, preferredUsername?: string): Promise<PlayerProfile> {
   const publicRef = doc(db, 'users', user.uid, 'public', 'profile');
   const privateRef = doc(db, 'users', user.uid, 'private', 'account');
+  const isGM = isGameMasterAccount(user.email);
 
   let existingPublic: Record<string, unknown> | null = null;
   try {
@@ -93,6 +125,23 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
   if (existingPublic) {
     const username = String(existingPublic.username || 'Ninja');
     const usernameLower = String(existingPublic.usernameLower || username.toLowerCase());
+    const trophies = Number.isFinite(Number(existingPublic.trophies))
+      ? Math.max(0, Math.floor(Number(existingPublic.trophies)))
+      : 0;
+    const effectiveGM = isGM || existingPublic.isGameMaster === true;
+
+    // Sync isGameMaster flag once if owner logs in after rules update
+    if (isGM && existingPublic.isGameMaster !== true) {
+      try {
+        await updateDoc(publicRef, {
+          isGameMaster: true,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal; UI still shows Game Master badge
+      }
+    }
+
     if (user.email) saveIdEmailAlias(usernameLower, user.email);
     return {
       uid: user.uid,
@@ -100,7 +149,8 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
       usernameLower,
       displayName: String(existingPublic.displayName || username),
       email: user.email || '',
-      emailVerified: user.emailVerified,
+      trophies,
+      isGameMaster: effectiveGM,
     };
   }
 
@@ -114,28 +164,48 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
   const usernameLower = finalUsername.toLowerCase();
   const displayName = (user.displayName || finalUsername).trim().slice(0, 20) || finalUsername;
 
-  try {
-    await setDoc(publicRef, {
-      uid: user.uid,
-      username: finalUsername,
-      usernameLower,
-      displayName,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, publicRef.path);
-  }
+  const batch = writeBatch(db);
+  batch.set(publicRef, {
+    uid: user.uid,
+    username: finalUsername,
+    usernameLower,
+    displayName,
+    trophies: 0,
+    isGameMaster: isGM,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(privateRef, {
+    uid: user.uid,
+    email: user.email || `${usernameLower}@local.invalid`,
+    usernameLower,
+    updatedAt: serverTimestamp(),
+  });
 
   try {
-    await setDoc(privateRef, {
-      uid: user.uid,
-      email: user.email || `${usernameLower}@local.invalid`,
-      usernameLower,
-      updatedAt: serverTimestamp(),
-    });
+    await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, privateRef.path);
+    try {
+      const retry = await getDoc(publicRef);
+      if (retry.exists()) {
+        const d = retry.data();
+        const u = String(d.username || finalUsername);
+        const ul = String(d.usernameLower || usernameLower);
+        if (user.email) saveIdEmailAlias(ul, user.email);
+        return {
+          uid: user.uid,
+          username: u,
+          usernameLower: ul,
+          displayName: String(d.displayName || u),
+          email: user.email || '',
+          trophies: Number(d.trophies || 0),
+          isGameMaster: isGM || d.isGameMaster === true,
+        };
+      }
+    } catch {
+      // fall through
+    }
+    handleFirestoreError(error, OperationType.WRITE, publicRef.path);
   }
 
   if (user.email) saveIdEmailAlias(usernameLower, user.email);
@@ -146,13 +216,19 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
     usernameLower,
     displayName,
     email: user.email || '',
-    emailVerified: user.emailVerified,
+    trophies: 0,
+    isGameMaster: isGM,
   };
 }
 
 export async function loginWithGoogle(): Promise<PlayerProfile> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  return ensureUserProfile(cred.user);
+  explicitAuthInProgress = true;
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    return await ensureUserProfile(cred.user);
+  } finally {
+    explicitAuthInProgress = false;
+  }
 }
 
 export async function registerWithNinjaId(
@@ -165,65 +241,98 @@ export async function registerWithNinjaId(
     throw new Error('ID Ninja harus 3-16 karakter (huruf, angka, atau _).');
   }
   const email = rawEmail.trim().toLowerCase();
-  if (!email.includes('@')) {
-    throw new Error('Masukkan alamat email valid untuk verifikasi & reset kata sandi.');
+  if (!email.includes('@') || !email.includes('.')) {
+    throw new Error('Masukkan alamat email valid (digunakan jika lupa kata sandi).');
+  }
+  if (password.length < 6) {
+    throw new Error('Kata sandi minimal 6 karakter.');
   }
   const usernameLower = username.toLowerCase();
+  const isGM = isGameMasterAccount(email);
 
-  // Check if ID is already reserved before creating Auth account
-  const usernameRef = doc(db, 'usernames', usernameLower);
-  const existingName = await getDoc(usernameRef);
-  if (existingName.exists()) {
-    throw new Error('ID Ninja sudah dipakai');
-  }
-
-  const cred = await createUserWithEmailAndPassword(auth, email, password);
-  await updateProfile(cred.user, { displayName: username });
-
-  // Reserve username + create split public/private profile atomically
-  const batch = writeBatch(db);
-  batch.set(usernameRef, {
-    uid: cred.user.uid,
-    username,
-    createdAt: serverTimestamp(),
-  });
-  batch.set(doc(db, 'users', cred.user.uid, 'public', 'profile'), {
-    uid: cred.user.uid,
-    username,
-    usernameLower,
-    displayName: username,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-  batch.set(doc(db, 'users', cred.user.uid, 'private', 'account'), {
-    uid: cred.user.uid,
-    email,
-    usernameLower,
-    updatedAt: serverTimestamp(),
-  });
-
+  explicitAuthInProgress = true;
   try {
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `usernames/${usernameLower}`);
+    const usernameRef = doc(db, 'usernames', usernameLower);
+    try {
+      const existingName = await getDoc(usernameRef);
+      if (existingName.exists()) {
+        throw new Error('ID Ninja sudah dipakai');
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('ID Ninja sudah dipakai')) {
+        throw error;
+      }
+    }
+
+    const cred = await createUserWithEmailAndPassword(auth, email, password);
+
+    try {
+      await updateProfile(cred.user, { displayName: username });
+    } catch {
+      // Non-fatal
+    }
+
+    const publicRef = doc(db, 'users', cred.user.uid, 'public', 'profile');
+    const privateRef = doc(db, 'users', cred.user.uid, 'private', 'account');
+
+    const batch = writeBatch(db);
+    batch.set(usernameRef, {
+      uid: cred.user.uid,
+      username,
+      createdAt: serverTimestamp(),
+    });
+    batch.set(publicRef, {
+      uid: cred.user.uid,
+      username,
+      usernameLower,
+      displayName: username,
+      trophies: 0,
+      isGameMaster: isGM,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(privateRef, {
+      uid: cred.user.uid,
+      email,
+      usernameLower,
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch {
+      await setDoc(publicRef, {
+        uid: cred.user.uid,
+        username,
+        usernameLower,
+        displayName: username,
+        trophies: 0,
+        isGameMaster: isGM,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(privateRef, {
+        uid: cred.user.uid,
+        email,
+        usernameLower,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    saveIdEmailAlias(usernameLower, email);
+
+    return {
+      uid: cred.user.uid,
+      username,
+      usernameLower,
+      displayName: username,
+      email,
+      trophies: 0,
+      isGameMaster: isGM,
+    };
+  } finally {
+    explicitAuthInProgress = false;
   }
-
-  saveIdEmailAlias(usernameLower, email);
-
-  try {
-    await sendEmailVerification(cred.user);
-  } catch {
-    // Verification email optional fallback if provider throttles
-  }
-
-  return {
-    uid: cred.user.uid,
-    username,
-    usernameLower,
-    displayName: username,
-    email,
-    emailVerified: cred.user.emailVerified,
-  };
 }
 
 export async function loginWithIdOrEmail(identifier: string, password: string): Promise<PlayerProfile> {
@@ -233,13 +342,18 @@ export async function loginWithIdOrEmail(identifier: string, password: string): 
     const aliasMap = loadIdEmailMap();
     const resolved = aliasMap[trimmed.toLowerCase()];
     if (!resolved) {
-      throw new Error('Untuk login dari perangkat baru, masukkan alamat email terdaftar.');
+      throw new Error('Masukkan alamat email terdaftar untuk masuk dari perangkat baru.');
     }
     emailToUse = resolved;
   }
 
-  const cred = await signInWithEmailAndPassword(auth, emailToUse, password);
-  return ensureUserProfile(cred.user);
+  explicitAuthInProgress = true;
+  try {
+    const cred = await signInWithEmailAndPassword(auth, emailToUse, password);
+    return await ensureUserProfile(cred.user);
+  } finally {
+    explicitAuthInProgress = false;
+  }
 }
 
 export async function sendPasswordReset(identifierOrEmail: string): Promise<void> {
@@ -254,17 +368,6 @@ export async function sendPasswordReset(identifierOrEmail: string): Promise<void
     emailToUse = resolved;
   }
   await sendPasswordResetEmail(auth, emailToUse);
-}
-
-export async function resendVerificationEmail(): Promise<void> {
-  if (!auth.currentUser) throw new Error('Silakan masuk terlebih dahulu.');
-  await sendEmailVerification(auth.currentUser);
-}
-
-export async function refreshEmailVerified(): Promise<boolean> {
-  if (!auth.currentUser) return false;
-  await reload(auth.currentUser);
-  return auth.currentUser.emailVerified;
 }
 
 export async function changeUsername(
@@ -323,7 +426,6 @@ export async function changeUsername(
       handleFirestoreError(error, OperationType.WRITE, publicRef.path);
     }
   } else {
-    // Only capitalization changed
     const batch = writeBatch(db);
     batch.update(publicRef, {
       username: newUsername,
@@ -353,6 +455,37 @@ export async function changeUsername(
     usernameLower: newLower,
     displayName: newUsername,
   };
+}
+
+/**
+ * Updates a player's Duel Kembar trophy count (+20 win, -10 loss, min 0) safely in Firestore.
+ */
+export async function awardDuelTrophies(
+  currentProfile: PlayerProfile,
+  won: boolean
+): Promise<number> {
+  const publicRef = doc(db, 'users', currentProfile.uid, 'public', 'profile');
+  let latest = currentProfile.trophies;
+
+  try {
+    const snap = await getDoc(publicRef);
+    if (snap.exists() && Number.isFinite(Number(snap.data().trophies))) {
+      latest = Math.max(0, Math.floor(Number(snap.data().trophies)));
+    }
+  } catch {
+    // fallback to currentProfile.trophies
+  }
+
+  const nextTrophies = applyDuelTrophyDelta(latest, won);
+  try {
+    await updateDoc(publicRef, {
+      trophies: nextTrophies,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal UI fallback
+  }
+  return nextTrophies;
 }
 
 export async function logoutAccount(): Promise<void> {

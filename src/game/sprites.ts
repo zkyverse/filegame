@@ -772,3 +772,40 @@ function lerpHex(hexA: string, hexB: string, t: number): string {
   const bl = Math.round(ab + (bb - ab) * t);
   return `rgb(${r},${g},${bl})`;
 }
+
+/**
+ * Draws a crisp retro nameplate above a ninja's head during online play.
+ */
+export function drawNicknameTag(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  name: string,
+  accentColor = '#ffd43b'
+): void {
+  const clean = name.trim().slice(0, 14);
+  if (!clean) return;
+
+  ctx.save();
+  ctx.font = 'bold 6px "Press Start 2P", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const metrics = ctx.measureText(clean);
+  const padX = 3;
+  const boxW = Math.ceil(metrics.width) + padX * 2;
+  const boxH = 10;
+  const bx = Math.round(cx - boxW / 2);
+  const by = Math.round(cy - boxH / 2);
+
+  ctx.fillStyle = 'rgba(13, 8, 22, 0.84)';
+  ctx.fillRect(bx, by, boxW, boxH);
+  ctx.fillStyle = accentColor;
+  ctx.fillRect(bx, by + boxH - 1, boxW, 1);
+
+  ctx.fillStyle = '#0d0814';
+  ctx.fillText(clean, Math.round(cx + 1), Math.round(cy + 0.5));
+  ctx.fillStyle = accentColor;
+  ctx.fillText(clean, Math.round(cx), Math.round(cy));
+  ctx.restore();
+}

@@ -27,11 +27,13 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUserPublic(data, uid) {
       return data.keys().hasAll(['uid', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'usernameLower', 'displayName', 'trophies', 'isGameMaster', 'createdAt', 'updatedAt']) &&
         data.uid is string && data.uid == uid &&
         isValidUsername(data.username) &&
         isValidUsernameLower(data.usernameLower) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 20 &&
+        (!('trophies' in data) || (data.trophies is number && data.trophies >= 0 && data.trophies <= 1000000)) &&
+        (!('isGameMaster' in data) || (data.isGameMaster is bool && (data.isGameMaster == false || request.auth.token.email == 'pandurizky377@gmail.com'))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -54,26 +56,39 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidScoreTitle(data) {
+      return !('title' in data) || (
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 24 &&
+        (data.title != 'Game Master' || request.auth.token.email == 'pandurizky377@gmail.com')
+      );
+    }
+
     function isValidClassicScore(data) {
       return data.keys().hasAll(['uid', 'playerName', 'score', 'height', 'bestCombo', 'biome', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'playerName', 'score', 'height', 'bestCombo', 'biome', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'playerName', 'score', 'height', 'bestCombo', 'biome', 'title', 'isGameMaster', 'createdAt']) &&
         data.uid is string && data.uid == request.auth.uid &&
         data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 16 &&
         data.score is number && data.score >= 1 && data.score <= 500000 &&
         data.height is number && data.height >= 1 && data.height <= 50000 &&
         data.bestCombo is number && data.bestCombo >= 0 && data.bestCombo <= 50000 &&
         data.biome in ['dusk', 'moonlit', 'crimson'] &&
+        isValidScoreTitle(data) &&
+        (!('isGameMaster' in data) || (data.isGameMaster is bool && (data.isGameMaster == false || request.auth.token.email == 'pandurizky377@gmail.com'))) &&
         data.createdAt == request.time;
     }
 
     function isValidRushScore(data) {
       return data.keys().hasAll(['uid', 'playerName', 'timeMs', 'height', 'bestCombo', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'playerName', 'timeMs', 'height', 'bestCombo', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'playerName', 'timeMs', 'height', 'bestCombo', 'title', 'isGameMaster', 'createdAt']) &&
         data.uid is string && data.uid == request.auth.uid &&
         data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 16 &&
         data.timeMs is number && data.timeMs >= 1000 && data.timeMs <= 600000 &&
         data.height is number && data.height == 80 &&
         data.bestCombo is number && data.bestCombo >= 0 && data.bestCombo <= 5000 &&
+        isValidScoreTitle(data) &&
+        (!('isGameMaster' in data) || (data.isGameMaster is bool && (data.isGameMaster == false || request.auth.token.email == 'pandurizky377@gmail.com'))) &&
         data.createdAt == request.time;
     }
 
@@ -121,7 +136,7 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['username', 'usernameLower', 'displayName', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['username', 'usernameLower', 'displayName', 'trophies', 'isGameMaster', 'updatedAt']);
     }
 
     match /users/{userId}/private/account {
@@ -144,17 +159,27 @@ service cloud.firestore {
         incoming().createdAt == request.time;
     }
 
-    // --- Global Leaderboards (Public Read, Immutable Authenticated Write) ---
+    // --- Global Leaderboards (Public Read, One Personal Best per Player) ---
     match /scores_classic/{scoreId} {
       allow get: if isValidId(scoreId);
       allow list: if resource.data.score >= 1;
-      allow create: if isValidId(scoreId) && isSignedIn() && isValidClassicScore(incoming());
+      allow create: if isValidId(scoreId) && isSignedIn() && scoreId == request.auth.uid && isValidClassicScore(incoming());
+      allow update: if isValidId(scoreId) && isSignedIn() &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        isValidClassicScore(incoming()) &&
+        incoming().score > existing().score;
     }
 
     match /scores_rush/{scoreId} {
       allow get: if isValidId(scoreId);
       allow list: if resource.data.height == 80;
-      allow create: if isValidId(scoreId) && isSignedIn() && isValidRushScore(incoming());
+      allow create: if isValidId(scoreId) && isSignedIn() && scoreId == request.auth.uid && isValidRushScore(incoming());
+      allow update: if isValidId(scoreId) && isSignedIn() &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        isValidRushScore(incoming()) &&
+        incoming().timeMs < existing().timeMs;
     }
 
     // --- Duel Kembar Multiplayer Rooms ---

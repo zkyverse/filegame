@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  BIOME_LABELS,
   LeaderboardEntry,
   RushLeaderboardEntry,
   formatRaceTime,
@@ -8,13 +7,34 @@ import {
 
 export type LeaderboardTab = 'rush' | 'classic';
 
+function renderPlayerTitle(entry: { title?: string; isGameMaster?: boolean }) {
+  const isGM = Boolean(entry.isGameMaster || entry.title === 'Game Master');
+  const label = entry.title?.trim() || (isGM ? 'Game Master' : 'Pemula Bayangan');
+
+  if (isGM) {
+    return (
+      <div className="text-[11px] font-bold tracking-wide text-[#ffd43b] drop-shadow-[0_0_6px_rgba(255,212,59,0.55)]">
+        {label}
+      </div>
+    );
+  }
+
+  let colorClass = 'text-[#a795b8]';
+  if (label === 'Shogun Puncak') colorClass = 'text-[#ffc078] font-semibold';
+  else if (label === 'Legenda Rembulan') colorClass = 'text-[#c4b5fd] font-semibold';
+  else if (label === 'Master Dahan') colorClass = 'text-[#ff8787] font-semibold';
+  else if (label === 'Ninja Kilat') colorClass = 'text-[#74c0fc]';
+  else if (label === 'Pendaki Bambu') colorClass = 'text-[#8ce99a]';
+
+  return <div className={`text-[11px] ${colorClass}`}>{label}</div>;
+}
+
 interface LeaderboardModalProps {
   initialTab?: LeaderboardTab;
   classicEntries: LeaderboardEntry[];
   rushEntries: RushLeaderboardEntry[];
   highlightId?: string | null;
   onClose: () => void;
-  onClearLocal: () => void;
 }
 
 export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
@@ -23,10 +43,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   rushEntries,
   highlightId = null,
   onClose,
-  onClearLocal,
 }) => {
   const [tab, setTab] = useState<LeaderboardTab>(initialTab);
-  const [confirmClear, setConfirmClear] = useState(false);
 
   return (
     <div
@@ -111,7 +129,10 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                       >
                         {idx + 1}
                       </td>
-                      <td className="py-2.5 pr-2 font-semibold text-[#fff9e6]">{entry.name}</td>
+                      <td className="py-2.5 pr-2">
+                        <div className="font-semibold text-[#fff9e6]">{entry.name}</div>
+                        {renderPlayerTitle(entry)}
+                      </td>
                       <td className="font-pixel tabular-nums py-2.5 pr-2 text-right text-[11px] text-[#8ce99a]">
                         {formatRaceTime(entry.timeMs)}
                       </td>
@@ -130,7 +151,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
               Belum ada rekor Bayangan Tanpa Batas.
             </p>
             <p className="max-w-xs text-xs text-[#cbb9d9]">
-              Mainkan mode endless dan simpan skor tertinggi untuk masuk 10 teratas!
+              Mainkan mode endless — skor terbaik otomatis masuk 10 teratas online!
             </p>
           </div>
         ) : (
@@ -161,7 +182,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                     </td>
                     <td className="py-2.5 pr-2">
                       <div className="font-semibold text-[#fff9e6]">{entry.name}</div>
-                      <div className="text-[11px] text-[#a795b8]">{BIOME_LABELS[entry.biome]}</div>
+                      {renderPlayerTitle(entry)}
                     </td>
                     <td className="font-pixel tabular-nums py-2.5 pr-2 text-right text-[11px] text-[#ffe066]">
                       {entry.score}
@@ -177,45 +198,11 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
         )}
 
         <div className="flex items-center justify-between gap-3 border-t-2 border-[#3b242e] pt-3">
-          {tab === 'classic' && classicEntries.length > 0 ? (
-            confirmClear ? (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-[#ff8787]">Reset lokal?</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClearLocal();
-                    setConfirmClear(false);
-                  }}
-                  className="pixel-btn cursor-pointer bg-[#b91c1c] px-3 py-1 text-xs font-bold text-white"
-                >
-                  Ya
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(false)}
-                  className="pixel-btn cursor-pointer bg-[#2a213d] px-3 py-1 text-xs font-bold text-[#f8efd4]"
-                >
-                  Batal
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmClear(true)}
-                className="cursor-pointer text-xs font-semibold text-[#cbb9d9] underline underline-offset-4 hover:text-[#ff8787]"
-              >
-                Reset skor lokal
-              </button>
-            )
-          ) : (
-            <span className="text-xs text-[#9c8ab0]">
-              {tab === 'rush' ? 'Peringkat online global' : 'Online + lokal'}
-            </span>
-          )}
-
+          <span className="text-xs text-[#9c8ab0]">
+            Rekor terbaik unik tiap ninja
+          </span>
           <span className="text-xs tabular-nums text-[#d4a359]">
-            {tab === 'rush' ? `${rushEntries.length} / 15` : `${classicEntries.length} / 15`}
+            {tab === 'rush' ? `${rushEntries.slice(0, 10).length} / 10` : `${classicEntries.slice(0, 10).length} / 10`}
           </span>
         </div>
       </div>

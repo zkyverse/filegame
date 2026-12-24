@@ -18,6 +18,7 @@ import {
   tickComboTimer,
 } from './logic';
 import { DUEL_STUN_SECONDS, LeaderboardEntry, RushLeaderboardEntry } from './types';
+import { applyDuelTrophyDelta, getTitleRank, isGameMasterAccount } from './ranks';
 
 function seededRng(seed: number): () => number {
   return createSeededRng(seed);
@@ -214,3 +215,66 @@ test('sanitizePlayerName strips unsafe symbols and trims', () => {
   assert.equal(sanitizePlayerName('  kage!@#  '), 'KAGE');
   assert.equal(sanitizePlayerName('   '), '');
 });
+
+test('Duel Kembar trophies (+20 win / -10 loss, min 0), title tiers, and Game Master email', () => {
+  assert.equal(applyDuelTrophyDelta(0, true), 20);
+  assert.equal(applyDuelTrophyDelta(20, true), 40);
+  assert.equal(applyDuelTrophyDelta(20, false), 10);
+  assert.equal(applyDuelTrophyDelta(5, false), 0);
+
+  assert.equal(getTitleRank(0).label, 'Pemula Bayangan');
+  assert.equal(getTitleRank(40).label, 'Pendaki Bambu');
+  assert.equal(getTitleRank(100).label, 'Ninja Kilat');
+  assert.equal(getTitleRank(180).label, 'Master Dahan');
+  assert.equal(getTitleRank(280).label, 'Legenda Rembulan');
+  assert.equal(getTitleRank(400).label, 'Shogun Puncak');
+
+  assert.equal(isGameMasterAccount('pandurizky377@gmail.com'), true);
+  assert.equal(isGameMasterAccount('PANDURIZKY377@GMAIL.COM'), true);
+  assert.equal(isGameMasterAccount('other@gmail.com'), false);
+  assert.equal(getTitleRank(0, true).label, 'Game Master');
+  assert.equal(getTitleRank(0, true).isGameMaster, true);
+});
+
+test('leaderboards deduplicate per player and retain only personal best (400->300 stays 400, 400->405 updates)', () => {
+  const classicEntries: LeaderboardEntry[] = [
+    { id: 'a1', uid: 'uid-a', name: 'SI A', score: 400, height: 80, bestCombo: 10, biome: 'moonlit', title: 'Ninja Kilat', createdAt: 1 },
+    { id: 'a2', uid: 'uid-a', name: 'SI A', score: 300, height: 60, bestCombo: 8, biome: 'dusk', title: 'Ninja Kilat', createdAt: 2 },
+    { id: 'b1', uid: 'uid-b', name: 'SI B', score: 250, height: 50, bestCombo: 5, biome: 'dusk', title: 'Pemula Bayangan', createdAt: 3 },
+    { id: 'b2', name: 'si b', score: 210, height: 42, bestCombo: 4, biome: 'dusk', createdAt: 4 },
+  ];
+  const ranked1 = rankLeaderboard(classicEntries, 10);
+  // SI A keeps 400; SI B has uid-b and a legacy entry without uid
+  assert.equal(ranked1.filter((e) => e.uid === 'uid-a').length, 1);
+  assert.equal(ranked1[0].score, 400);
+
+  // Now SI A scores 405 -> replaces 400 with 405
+  const updated = insertLeaderboardEntry(ranked1, {
+    id: 'a3',
+    uid: 'uid-a',
+    name: 'SI A',
+    score: 405,
+    height: 82,
+    bestCombo: 12,
+    biome: 'moonlit',
+    title: 'Master Dahan',
+    createdAt: 5,
+  });
+  assert.equal(updated.filter((e) => e.uid === 'uid-a').length, 1);
+  assert.equal(updated[0].score, 405);
+  assert.equal(updated[0].title, 'Master Dahan');
+
+  // Rush keeps only fastest timeMs per player
+  const rushEntries: RushLeaderboardEntry[] = [
+    { id: 'r1', uid: 'uid-x', name: 'X', timeMs: 25000, height: 80, bestCombo: 10, createdAt: 1 },
+    { id: 'r2', uid: 'uid-x', name: 'X', timeMs: 31000, height: 80, bestCombo: 9, createdAt: 2 },
+    { id: 'r3', uid: 'uid-x', name: 'X', timeMs: 21500, height: 80, bestCombo: 15, createdAt: 3 },
+    { id: 'r4', name: 'LEGACY', timeMs: 28000, height: 80, bestCombo: 8, createdAt: 4 },
+    { id: 'r5', name: 'legacy', timeMs: 24000, height: 80, bestCombo: 11, createdAt: 5 },
+  ];
+  const rankedRush = rankRushLeaderboard(rushEntries, 10);
+  assert.equal(rankedRush.length, 2);
+  assert.equal(rankedRush[0].timeMs, 21500);
+  assert.equal(rankedRush[1].timeMs, 24000);
+});
+

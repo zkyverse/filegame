@@ -51,7 +51,7 @@ export const DuelLobbyModal: React.FC<DuelLobbyModalProps> = ({
     setErrorMsg('');
     setBusy(true);
     try {
-      const { room, joinedExisting } = await findOrCreateQuickDuel(profile.uid, profile.displayName);
+      const { room, joinedExisting } = await findOrCreateQuickDuel(profile.uid, profile.username);
       if (joinedExisting || room.status === 'countdown' || room.status === 'playing') {
         onEnterDuel(room);
       } else {
@@ -72,7 +72,7 @@ export const DuelLobbyModal: React.FC<DuelLobbyModalProps> = ({
     setErrorMsg('');
     setBusy(true);
     try {
-      const room = await createDuelRoom(profile.uid, profile.displayName, false);
+      const room = await createDuelRoom(profile.uid, profile.username, false);
       setWaitingRoom(room);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat room.');
@@ -94,7 +94,7 @@ export const DuelLobbyModal: React.FC<DuelLobbyModalProps> = ({
     setErrorMsg('');
     setBusy(true);
     try {
-      const room = await joinDuelRoomByCode(joinCode, profile.uid, profile.displayName);
+      const room = await joinDuelRoomByCode(joinCode, profile.uid, profile.username);
       onEnterDuel(room);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal masuk ke room.');

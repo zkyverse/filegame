@@ -1,12 +1,16 @@
 import React from 'react';
 import { GameMode, MODE_LABELS } from '../game/types';
 import { PlayerProfile } from '../services/authService';
+import { PWAInstallButton } from './PWAInstallButton';
+import { TitleCrestBadge } from './TitleCrestBadge';
 
 interface TitleOverlayProps {
   selectedMode: GameMode;
   onSelectMode: (mode: GameMode) => void;
   bestScore: number;
   profile: PlayerProfile | null;
+  muted: boolean;
+  onToggleMute: () => void;
   onStart: () => void;
   onOpenLeaderboard: () => void;
   onOpenAuth: () => void;
@@ -19,6 +23,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onSelectMode,
   bestScore,
   profile,
+  muted,
+  onToggleMute,
   onStart,
   onOpenLeaderboard,
   onOpenAuth,
@@ -27,8 +33,37 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-between px-4 py-3 sm:py-5">
-      {/* Top-right account trigger */}
-      <div className="pointer-events-auto fixed right-3 top-3 sm:right-5 sm:top-4 z-30">
+      {/* Top-left sound toggle & install app trigger on menu */}
+      <div className="pointer-events-auto fixed left-3 top-3 sm:left-5 sm:top-4 z-30 flex flex-col items-start gap-1.5">
+        <button
+          type="button"
+          aria-label={muted ? 'Hidupkan sound' : 'Matikan sound'}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleMute();
+          }}
+          className="pixel-btn font-pixel flex cursor-pointer items-center gap-1.5 bg-[#2a213d]/95 px-2.5 py-2 text-[9px] sm:text-[10px] text-[#f8efd4] whitespace-nowrap shrink-0"
+        >
+          {muted ? (
+            <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" aria-hidden="true">
+              <path d="M4 9h4l5-4v14l-5-4H4V9Z" fill="#8b7d99" stroke="#0d0814" strokeWidth="1.8" />
+              <path d="M16 9l5 6M21 9l-5 6" stroke="#ff6b6b" strokeWidth="2.4" strokeLinecap="square" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" aria-hidden="true">
+              <path d="M4 9h4l5-4v14l-5-4H4V9Z" fill="#f8efd4" stroke="#0d0814" strokeWidth="1.8" />
+              <path d="M16 8c1.5 1.5 1.5 6.5 0 8M19 5.5c3 3 3 10 0 13" stroke="#ffd43b" strokeWidth="2" strokeLinecap="square" />
+            </svg>
+          )}
+          <span className={muted ? 'text-[#ff8787]' : 'text-[#8ce99a]'}>
+            {muted ? 'SOUND OFF' : 'SOUND ON'}
+          </span>
+        </button>
+        <PWAInstallButton />
+      </div>
+
+      {/* Top-right account trigger & carved Title/Trophy crest */}
+      <div className="pointer-events-auto fixed right-3 top-3 sm:right-5 sm:top-4 z-30 flex flex-col items-end gap-1.5">
         <button
           type="button"
           onClick={(e) => {
@@ -39,10 +74,17 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         >
           <span>{profile ? `@${profile.username}` : 'MASUK'}</span>
         </button>
+        {profile && (
+          <TitleCrestBadge
+            trophies={profile.trophies}
+            isGameMaster={profile.isGameMaster}
+            compact
+          />
+        )}
       </div>
 
       {/* Upper calm sky negative space: bespoke retro SVG title lockup */}
-      <div className="flex flex-col items-center gap-1.5 pt-11 sm:pt-2">
+      <div className="flex flex-col items-center gap-1.5 pt-24 sm:pt-2">
         <svg
           viewBox="0 0 420 116"
           className="w-[260px] sm:w-[370px] md:w-[410px] h-auto drop-shadow-[0_6px_0_rgba(12,7,20,0.9)]"
@@ -165,7 +207,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         {/* Required footer credit */}
         <div className="text-stroke-sm flex flex-col items-center gap-0.5 text-center leading-tight">
           <p className="text-[11px] font-medium tracking-wide text-[#d4a359]/95">
-            ©2026 Pandu Rizky Prasistyo | Partner Nana
+            ©2026 Pandu Rizky Prasistyo
           </p>
           <p className="text-[11px] font-bold tracking-wider text-[#f8efd4]/90">
             Zkyverse Studio
