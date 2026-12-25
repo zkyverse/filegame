@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { RetroAudioEngine } from '../game/audio';
+import { EmoteId, getEmoteDef } from '../game/emotes';
+import { SeasonalThemeId } from '../game/events';
 import {
   attemptClimb,
   createInitialGameState,
@@ -8,25 +10,28 @@ import {
   tickComboTimer,
 } from '../game/logic';
 import { DUEL_LOSS_TROPHIES, DUEL_WIN_TROPHIES } from '../game/ranks';
-import { getNinjaSkin } from '../game/skins';
+import { NinjaSkinId, getNinjaSkin } from '../game/skins';
 import {
   BIOME_PALETTES,
   drawBranch,
   drawDizzyStars,
+  drawEmoteOverlay,
   drawForestGround,
   drawGoldCoin,
   drawNicknameTag,
   drawNinjaSprite,
   drawPixelArrow,
   drawRetroBackground,
-  drawSnowfall,
-  drawSnowflakePickup,
+  drawSeasonalAtmosphere,
+  drawSeasonalPickup,
+  drawSoulAtmosphere,
+  drawSoulPickup,
   drawSummitBanner,
   drawTrunkSegment,
 } from '../game/sprites';
 import { loadMuted } from '../game/storage';
 import { CoreGameState, DUEL_STUN_SECONDS, Side, formatRaceTime } from '../game/types';
-import { PlayerProfile, awardDuelTrophies } from '../services/authService';
+import { PlayerProfile, awardDuelTrophies, touchLastPlayedAt } from '../services/authService';
 import { addWalletCurrency } from '../services/economyService';
 import {
   DuelPlayerData,
@@ -38,14 +43,24 @@ import {
   subscribeDuelPlayers,
   subscribeDuelRoom,
 } from '../services/gameCloudService';
+import { EmotePickerPopup } from './EmoteBar';
 
 interface DuelArenaProps {
   room: DuelRoomData;
   profile: PlayerProfile;
-  coinMultiplier?: 1 | 2 | 3;
+  coinMultiplier?: number;
   snowActive?: boolean;
+  soulActive?: boolean;
+  seasonalTheme?: SeasonalThemeId;
+  isGuildWar?: boolean;
   onTrophiesUpdated: (nextTrophies: number) => void;
-  onWalletUpdated?: (wallet: { coins: number; crystals: number; snowflakes: number }) => void;
+  onWalletUpdated?: (wallet: {
+    coins: number;
+    crystals: number;
+    snowflakes: number;
+    souls?: number;
+    eventTokens?: number;
+  }) => void;
   onDuelComplete?: (winnerUid: string, room: DuelRoomData) => void;
   warLabel?: string;
   onLeave: () => void;
@@ -138,20 +153,29 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
   profile,
   coinMultiplier = 1,
   snowActive = false,
+  soulActive = false,
+  seasonalTheme,
+  isGuildWar = false,
   onTrophiesUpdated,
   onWalletUpdated,
   onDuelComplete,
   warLabel,
   onLeave,
 }) => {
+  const effectiveIsGuildWar = Boolean(isGuildWar || onDuelComplete);
   const myUid = profile.uid;
   const myName = profile.username;
   const mySkinRef = useRef(profile.equippedSkin ?? 'default');
   mySkinRef.current = profile.equippedSkin ?? 'default';
-  const coinMultRef = useRef<1 | 2 | 3>(coinMultiplier);
+  const coinMultRef = useRef<number>(coinMultiplier);
   coinMultRef.current = coinMultiplier;
   const snowActiveRef = useRef(snowActive);
   snowActiveRef.current = snowActive;
+  const soulActiveRef = useRef(soulActive);
+  soulActiveRef.current = soulActive;
+  const resolvedTheme: SeasonalThemeId = seasonalTheme ?? (snowActive ? 'snow' : 'none');
+  const seasonalThemeRef = useRef<SeasonalThemeId>(resolvedTheme);
+  seasonalThemeRef.current = resolvedTheme;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<RetroAudioEngine | null>(null);
@@ -167,29 +191,84 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
   const [isOppStunned, setIsOppStunned] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [trophyDelta, setTrophyDelta] = useState<number | null>(null);
+  const [emoteOpen, setEmoteOpen] = useState(false);
+
+  const myEmoteRef = useRef<{
+    id: EmoteId | null;
+    seq: number;
+    remaining: number;
+    duration: number;
+  }>({ id: null, seq: 0, remaining: 0, duration: 1 });
+  const oppEmoteRef = useRef<{
+    id: EmoteId | null;
+    seq: number;
+    remaining: number;
+    duration: number;
+  }>({ id: null, seq: 0, remaining: 0, duration: 1 });
 
   // Live simulation refs (decoupled from React 60fps loop!)
   const roomRef = useRef<DuelRoomData>(initialRoom);
   const localRngRef = useRef<() => number>(createSeededRng(initialRoom.seed));
   const localStateRef = useRef<CoreGameState>(
-    createInitialGameState(
-      'playing',
-      localRngRef.current,
-      'duel',
-      initialRoom.summitHeight,
-      coinMultiplier,
-      snowActive
-    )
-  );
-  const oppTreeRef = useRef(
     (() => {
-      const oppRng = createSeededRng(initialRoom.seed);
-      const full = createInitialGameState('playing', oppRng, 'duel', initialRoom.summitHeight);
+      const full = createInitialGameState(
+        'playing',
+        localRngRef.current,
+        'duel',
+        initialRoom.summitHeight,
+        coinMultiplier,
+        snowActive,
+        soulActive
+      );
+      // Pre-generate full deterministic duel tree so both players see 100% identical branches!
       let nextId = full.nextSegmentId;
       while (full.segments[full.segments.length - 1].index < initialRoom.summitHeight + 16) {
         const last = full.segments[full.segments.length - 1];
         full.segments.push(
-          generateNextSegment(nextId++, last.index + 1, last.branch, oppRng, initialRoom.summitHeight, 'duel')
+          generateNextSegment(
+            nextId++,
+            last.index + 1,
+            last.branch,
+            localRngRef.current,
+            initialRoom.summitHeight,
+            'duel',
+            coinMultiplier,
+            snowActive,
+            soulActive
+          )
+        );
+      }
+      full.nextSegmentId = nextId;
+      return full;
+    })()
+  );
+  const oppTreeRef = useRef(
+    (() => {
+      const oppRng = createSeededRng(initialRoom.seed);
+      const full = createInitialGameState(
+        'playing',
+        oppRng,
+        'duel',
+        initialRoom.summitHeight,
+        coinMultiplier,
+        snowActive,
+        soulActive
+      );
+      let nextId = full.nextSegmentId;
+      while (full.segments[full.segments.length - 1].index < initialRoom.summitHeight + 16) {
+        const last = full.segments[full.segments.length - 1];
+        full.segments.push(
+          generateNextSegment(
+            nextId++,
+            last.index + 1,
+            last.branch,
+            oppRng,
+            initialRoom.summitHeight,
+            'duel',
+            coinMultiplier,
+            snowActive,
+            soulActive
+          )
         );
       }
       full.nextSegmentId = nextId;
@@ -206,12 +285,14 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
     stunUntilMs: number;
     hits: number;
     name: string;
+    skin: NinjaSkinId;
   }>({
     height: 0,
     side: 'left',
     stunUntilMs: 0,
     hits: 0,
     name: oppName,
+    skin: 'default',
   });
   const oppInitializedRef = useRef(false);
   const oppLocalStunRef = useRef(0);
@@ -384,12 +465,27 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
             setIsOppStunned(true);
           }
           oppInitializedRef.current = true;
+          const incomingEmoteSeq = Number(p.emoteSeq || 0);
+          if (incomingEmoteSeq > oppEmoteRef.current.seq && p.emoteId) {
+            const def = getEmoteDef(p.emoteId);
+            oppEmoteRef.current = {
+              id: def.id,
+              seq: incomingEmoteSeq,
+              remaining: def.durationSec,
+              duration: def.durationSec,
+            };
+            audioRef.current?.playEmoteSound(def.id);
+          } else if (incomingEmoteSeq > oppEmoteRef.current.seq) {
+            oppEmoteRef.current.seq = incomingEmoteSeq;
+          }
+          const resolvedOppSkin = getNinjaSkin(p.skin).id;
           oppDataRef.current = {
             height: p.height,
             side: p.side,
             stunUntilMs: p.stunUntilMs,
             hits: incomingHits,
             name: p.name,
+            skin: resolvedOppSkin,
           };
           setOppHeight(p.height);
           setOppName(p.name);
@@ -415,10 +511,12 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
     }
 
     const storageKey = `kage_duel_settled_${room.roomId}_${myUid}`;
+    const won = room.winnerUid === myUid;
     try {
       if (window.localStorage.getItem(storageKey) === '1') {
-        const won = room.winnerUid === myUid;
-        setTrophyDelta(won ? DUEL_WIN_TROPHIES : -DUEL_LOSS_TROPHIES);
+        if (!effectiveIsGuildWar) {
+          setTrophyDelta(won ? DUEL_WIN_TROPHIES : -DUEL_LOSS_TROPHIES);
+        }
         return;
       }
       window.localStorage.setItem(storageKey, '1');
@@ -426,24 +524,31 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       // ignore storage errors
     }
 
-    const won = room.winnerUid === myUid;
-    setTrophyDelta(won ? DUEL_WIN_TROPHIES : -DUEL_LOSS_TROPHIES);
     if (won) audioRef.current?.playVictory();
     else audioRef.current?.playHitBranch();
 
-    void awardDuelTrophies(profile, won).then((nextTrophies) => {
-      onTrophiesUpdated(nextTrophies);
-    });
+    if (!effectiveIsGuildWar) {
+      setTrophyDelta(won ? DUEL_WIN_TROPHIES : -DUEL_LOSS_TROPHIES);
+      void awardDuelTrophies(profile, won).then((nextTrophies) => {
+        onTrophiesUpdated(nextTrophies);
+      });
+    } else {
+      setTrophyDelta(null);
+    }
 
     const st = localStateRef.current;
+    void touchLastPlayedAt(profile.uid);
+    const isCustomToken = seasonalThemeRef.current !== 'none' && seasonalThemeRef.current !== 'snow';
     void addWalletCurrency(profile, {
       coins: st.coins,
-      crystals: won ? 3 : 0,
-      snowflakes: st.snowflakes,
+      crystals: !effectiveIsGuildWar && won ? 3 : 0,
+      snowflakes: isCustomToken ? 0 : st.snowflakes,
+      souls: st.souls,
+      eventTokens: isCustomToken ? st.snowflakes : 0,
     }).then((nextWallet) => {
       onWalletUpdated?.(nextWallet);
     });
-  }, [room, myUid, onTrophiesUpdated, onWalletUpdated, onDuelComplete, profile]);
+  }, [room, myUid, onTrophiesUpdated, onWalletUpdated, onDuelComplete, effectiveIsGuildWar, profile]);
 
   // Countdown tick synced to room.startedAtMs
   useEffect(() => {
@@ -486,7 +591,22 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       stunUntilMs,
       hits: st.hitsTaken,
       finishedAtMs: st.phase === 'victory' ? Date.now() : null,
+      skin: mySkinRef.current,
+      emoteId: myEmoteRef.current.id,
+      emoteSeq: myEmoteRef.current.seq,
     });
+  };
+
+  const handleTriggerEmote = (emoteId: EmoteId) => {
+    const def = getEmoteDef(emoteId);
+    myEmoteRef.current = {
+      id: def.id,
+      seq: myEmoteRef.current.seq + 1,
+      remaining: def.durationSec,
+      duration: def.durationSec,
+    };
+    audioRef.current?.playEmoteSound(def.id);
+    syncMyState(true);
   };
 
   // Auto-end match and forfeit to opponent if leaving mid-duel!
@@ -504,8 +624,10 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
           duelCompleteCalledRef.current = true;
           onDuelComplete(opponentUid, { ...r, status: 'finished', winnerUid: opponentUid });
         }
-        const nextTrophies = await awardDuelTrophies(profile, false);
-        onTrophiesUpdated(nextTrophies);
+        if (!effectiveIsGuildWar) {
+          const nextTrophies = await awardDuelTrophies(profile, false);
+          onTrophiesUpdated(nextTrophies);
+        }
       } else {
         await cancelDuelRoom(r.roomId);
       }
@@ -530,7 +652,8 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       side,
       localRngRef.current,
       coinMultRef.current,
-      snowActiveRef.current
+      snowActiveRef.current,
+      soulActiveRef.current
     );
     const cx = Math.round(virtualWRef.current / 2);
 
@@ -566,6 +689,13 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       const snowX = cx + (side === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X);
       spawnBurst(1, snowX, LANE_PLAYER_Y - 10, 12, ['#d0ebff', '#74c0fc', '#ffffff'], 100);
       spawnFloatText(1, snowX, LANE_PLAYER_Y - 24, '❄+1', '#a5d8ff');
+      audioRef.current?.playCoin();
+    }
+
+    if (result.collectedSoul) {
+      const soulX = cx + (side === 'left' ? -PLAYER_OFFSET_X : PLAYER_OFFSET_X);
+      spawnBurst(1, soulX, LANE_PLAYER_Y - 10, 14, ['#66d9e8', '#b197fc', '#e3fafc'], 115);
+      spawnFloatText(1, soulX, LANE_PLAYER_Y - 26, 'SOUL+1', '#99e9f2');
       audioRef.current?.playCoin();
     }
 
@@ -752,7 +882,11 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
         }
         if (seg.snowflake) {
           const snowX = cx + (seg.snowflake === 'left' ? -PLAYER_OFFSET_X - 2 : PLAYER_OFFSET_X + 2);
-          drawSnowflakePickup(octx, snowX, segY + SEG_H * 0.52, time);
+          drawSeasonalPickup(octx, snowX, segY + SEG_H * 0.52, time, seasonalThemeRef.current);
+        }
+        if (seg.soul) {
+          const soulX = cx + (seg.soul === 'left' ? -PLAYER_OFFSET_X - 2 : PLAYER_OFFSET_X + 2);
+          drawSoulPickup(octx, soulX, segY + SEG_H * 0.52, time);
         }
       }
 
@@ -775,8 +909,10 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       }
 
       // Dash shadow afterimages matching solo mode!
-      const laneSkinId = isMe ? mySkinRef.current : 'default';
+      const laneSkinId = isMe ? mySkinRef.current : oppDataRef.current.skin;
       const laneSkinDef = getNinjaSkin(laneSkinId);
+      const laneEmote = isMe ? myEmoteRef.current : oppEmoteRef.current;
+      const activeEmoteId = laneEmote.remaining > 0 ? laneEmote.id : null;
       for (const img of afterimagesRef.current) {
         if (!img.active || img.lane !== laneIdx) continue;
         octx.save();
@@ -789,23 +925,25 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       for (let i = vis.scarf.length - 1; i >= 1; i--) {
         const node = vis.scarf[i];
         const sz = i < 3 ? 4 : i < 5 ? 3 : 2;
-        octx.fillStyle = isMe
-          ? i % 2 === 0
-            ? laneSkinDef.palette.scarfA
-            : laneSkinDef.palette.scarfB
-          : i % 2 === 0
-            ? '#4dabf7'
-            : '#a5d8ff';
+        octx.fillStyle =
+          i % 2 === 0 ? laneSkinDef.palette.scarfA : laneSkinDef.palette.scarfB;
         octx.fillRect(Math.round(node.x - sz / 2), Math.round(node.y - sz / 2), sz, sz);
       }
 
-      // Ninja sprite with hop arc + squash & stretch
+      // Ninja sprite with hop arc + squash & stretch + synced Emote
       const nx = cx + vis.visualX;
       const ny =
         LANE_PLAYER_Y -
         Math.sin(vis.jumpArc * Math.PI) * 6 +
         (stunActive ? Math.round(Math.sin(time * 28) * 1.5) : 0);
       const pose = stunActive ? 'ko' : vis.jumpArc > 0.25 ? 'leap' : 'cling';
+      const activeEmoteObj =
+        activeEmoteId && laneEmote.duration > 0
+          ? {
+              id: activeEmoteId,
+              progress: Math.min(1, Math.max(0, 1 - laneEmote.remaining / laneEmote.duration)),
+            }
+          : null;
       drawNinjaSprite(
         octx,
         nx,
@@ -817,7 +955,8 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
         pose,
         vis.hitFlash > 0,
         time,
-        laneSkinId
+        laneSkinId,
+        activeEmoteObj
       );
 
       // Spinning pixel dizzy stars during 1-second stun
@@ -827,6 +966,12 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
         octx.fillRect(Math.round(nx - 14), Math.round(ny + 18), 28, 5);
         octx.fillStyle = '#ffd43b';
         octx.fillRect(Math.round(nx - 13), Math.round(ny + 19), Math.round(26 * stunRatio), 3);
+      }
+
+      // Synced Emote callout bubble above ninja
+      if (activeEmoteId && laneEmote.duration > 0) {
+        const progress = Math.min(1, Math.max(0, 1 - laneEmote.remaining / laneEmote.duration));
+        drawEmoteOverlay(octx, nx, ny - (stunActive ? 38 : 30), activeEmoteId, progress, time);
       }
 
       // Crisp nickname directly above each ninja's head (DUEL ONLY!)
@@ -860,9 +1005,12 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
       }
       octx.globalAlpha = 1;
 
-      // Lightweight snowfall overlay during Snow Event
-      if (snowActiveRef.current) {
-        drawSnowfall(octx, vw, HALF_H, time);
+      // Lightweight seasonal & soul atmosphere overlays
+      if (seasonalThemeRef.current !== 'none') {
+        drawSeasonalAtmosphere(octx, vw, HALF_H, time, seasonalThemeRef.current);
+      }
+      if (soulActiveRef.current) {
+        drawSoulAtmosphere(octx, vw, HALF_H, time);
       }
 
       // Impact white flash
@@ -933,6 +1081,12 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
         if (oppLocalStunRef.current <= 0) {
           setIsOppStunned(false);
         }
+      }
+      if (myEmoteRef.current.remaining > 0) {
+        myEmoteRef.current.remaining = Math.max(0, myEmoteRef.current.remaining - dt);
+      }
+      if (oppEmoteRef.current.remaining > 0) {
+        oppEmoteRef.current.remaining = Math.max(0, oppEmoteRef.current.remaining - dt);
       }
 
       const myStun = localStateRef.current.stunRemaining;
@@ -1065,6 +1219,33 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
             </span>
           )}
         </div>
+
+        {/* Compact Emote trigger on the right edge of bottom half (clear of KIRI/KANAN!) */}
+        {!isFinished && (
+          <div className="pointer-events-auto relative flex flex-col items-end">
+            <button
+              type="button"
+              aria-label="Kirim emote"
+              onClick={() => setEmoteOpen((prev) => !prev)}
+              className="pixel-btn font-pixel flex cursor-pointer items-center gap-1 bg-[#2a1d42]/92 px-2 py-1 text-[9px] text-[#ffe066]"
+            >
+              <span aria-hidden="true">💃</span>
+              <span className="hidden sm:inline">EMOTE</span>
+            </button>
+            {emoteOpen && (
+              <div className="absolute right-0 top-full z-30 mt-1.5">
+                <EmotePickerPopup
+                  open={emoteOpen}
+                  ownedEmotes={profile.ownedEmotes ?? ['wave']}
+                  isGameMaster={profile.isGameMaster}
+                  compact
+                  onSelect={handleTriggerEmote}
+                  onClose={() => setEmoteOpen(false)}
+                />
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Big Retro Countdown Overlay */}
@@ -1133,23 +1314,29 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
                   : `Kamu menaklukkan puncak ${summit}m lebih dulu dari ${oppName}!`
                 : `${oppName} memenangkan Duel Kembar.`}
             </p>
-            {trophyDelta !== null && (
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <div
-                  className={`font-pixel border-2 px-3 py-2 text-xs tabular-nums ${
-                    trophyDelta >= 0
-                      ? 'border-[#ffd43b] bg-[#36270e] text-[#ffd43b]'
-                      : 'border-[#ff6b6b] bg-[#361116] text-[#ff8787]'
-                  }`}
-                >
-                  {trophyDelta >= 0 ? `+${trophyDelta} TROFI` : `${trophyDelta} TROFI`}
-                </div>
-                {didIWin && (
-                  <div className="font-pixel border-2 border-[#b197fc] bg-[#2a1a45] px-3 py-2 text-xs tabular-nums text-[#e5dbff]">
-                    +3 CRYSTAL
-                  </div>
-                )}
+            {effectiveIsGuildWar ? (
+              <div className="font-pixel border-2 border-[#d4a359] bg-[#2a1d10] px-3 py-2 text-[10px] text-[#ffd43b]">
+                PERANG GUILD · +EXP CLAN
               </div>
+            ) : (
+              trophyDelta !== null && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <div
+                    className={`font-pixel border-2 px-3 py-2 text-xs tabular-nums ${
+                      trophyDelta >= 0
+                        ? 'border-[#ffd43b] bg-[#36270e] text-[#ffd43b]'
+                        : 'border-[#ff6b6b] bg-[#361116] text-[#ff8787]'
+                    }`}
+                  >
+                    {trophyDelta >= 0 ? `+${trophyDelta} TROFI` : `${trophyDelta} TROFI`}
+                  </div>
+                  {didIWin && (
+                    <div className="font-pixel border-2 border-[#b197fc] bg-[#2a1a45] px-3 py-2 text-xs tabular-nums text-[#e5dbff]">
+                      +3 CRYSTAL
+                    </div>
+                  )}
+                </div>
+              )
             )}
             <div className="grid w-full grid-cols-2 gap-3 border-y-2 border-[#3b242e] py-3">
               <div>
@@ -1170,7 +1357,7 @@ export const DuelArena: React.FC<DuelArenaProps> = ({
               onClick={onLeave}
               className="pixel-btn font-pixel w-full cursor-pointer bg-[#d93829] py-3.5 text-xs text-[#fff9e6]"
             >
-              KEMBALI KE UTAMA
+              {effectiveIsGuildWar ? 'KEMBALI KE PERANG GUILD' : 'KEMBALI KE UTAMA'}
             </button>
           </div>
         </div>

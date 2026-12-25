@@ -14,8 +14,14 @@ import {
 } from 'firebase/firestore';
 import { OperationType, auth, db, handleFirestoreError } from '../firebase';
 import { rankLeaderboard, rankRushLeaderboard } from '../game/logic';
-import { getTitleRank, isValidSpecialTitle } from '../game/ranks';
-import { BiomeId, LeaderboardEntry, RushLeaderboardEntry, Side } from '../game/types';
+import { SpecialTitleId, getTitleRank, isValidSpecialTitle } from '../game/ranks';
+import {
+  LEADERBOARD_LIMIT,
+  BiomeId,
+  LeaderboardEntry,
+  RushLeaderboardEntry,
+  Side,
+} from '../game/types';
 
 export const SUMMIT_RUSH_HEIGHT = 80;
 export const DUEL_SUMMIT_HEIGHT = 100;
@@ -43,6 +49,9 @@ export interface DuelPlayerData {
   stunUntilMs: number;
   hits: number;
   finishedAtMs: number | null;
+  skin?: string;
+  emoteId?: string | null;
+  emoteSeq?: number;
 }
 
 function generateRoomCode(): string {
@@ -59,7 +68,15 @@ function generateSeed(): number {
 }
 
 async function enrichEntriesWithLiveProfiles<
-  T extends { uid?: string; name: string; title?: string; isGameMaster?: boolean }
+  T extends {
+    uid?: string;
+    name: string;
+    title?: string;
+    trophies?: number;
+    specialTitle?: SpecialTitleId | null;
+    isGameMaster?: boolean;
+    nickStyle?: string | null;
+  }
 >(entries: T[]): Promise<T[]> {
   if (!auth.currentUser || entries.length === 0) {
     return entries;
@@ -71,7 +88,17 @@ async function enrichEntriesWithLiveProfiles<
   }
   if (uidSet.size === 0) return entries;
 
-  const profileMap = new Map<string, { name: string; title: string; isGameMaster: boolean }>();
+  const profileMap = new Map<
+    string,
+    {
+      name: string;
+      title: string;
+      trophies: number;
+      specialTitle: SpecialTitleId | null;
+      isGameMaster: boolean;
+      nickStyle: string | null;
+    }
+  >();
   await Promise.all(
     Array.from(uidSet).map(async (uid) => {
       try {
@@ -79,10 +106,19 @@ async function enrichEntriesWithLiveProfiles<
         if (!snap.exists()) return;
         const data = snap.data();
         const isGM = Boolean(data.isGameMaster);
+        const trophies = Math.max(0, Math.floor(Number(data.trophies || 0)));
         const specialTitle = isValidSpecialTitle(data.specialTitle) ? data.specialTitle : null;
-        const rank = getTitleRank(Number(data.trophies || 0), isGM, specialTitle);
+        const rank = getTitleRank(trophies, isGM, specialTitle);
         const liveName = String(data.username || data.displayName || '').trim().slice(0, 16);
-        profileMap.set(uid, { name: liveName, title: rank.label, isGameMaster: isGM });
+        const nickStyle = typeof data.equippedNickStyle === 'string' ? data.equippedNickStyle : null;
+        profileMap.set(uid, {
+          name: liveName,
+          title: rank.label,
+          trophies,
+          specialTitle,
+          isGameMaster: isGM,
+          nickStyle,
+        });
       } catch {
         // Ignore single profile read failure and keep stored fallback
       }
@@ -96,12 +132,15 @@ async function enrichEntriesWithLiveProfiles<
       ...entry,
       name: live.name || entry.name,
       title: live.title,
+      trophies: live.trophies,
+      specialTitle: live.specialTitle,
       isGameMaster: live.isGameMaster,
+      nickStyle: live.nickStyle,
     };
   });
 }
 
-// --- Cloud Leaderboards (Always Top 10 Unique Players, Personal Best Only) ---
+// --- Cloud Leaderboards (Top 20 Unique Players, Personal Best Only; Top 10 Season Rewards) ---
 export async function fetchCloudClassicLeaderboard(): Promise<LeaderboardEntry[]> {
   const path = 'scores_classic';
   try {
@@ -109,7 +148,7 @@ export async function fetchCloudClassicLeaderboard(): Promise<LeaderboardEntry[]
       collection(db, path),
       where('score', '>=', 1),
       orderBy('score', 'desc'),
-      limit(50)
+      limit(100)
     );
     const snap = await getDocs(q);
     const raw: LeaderboardEntry[] = snap.docs.map((d) => {
@@ -129,7 +168,7 @@ export async function fetchCloudClassicLeaderboard(): Promise<LeaderboardEntry[]
         createdAt: data.createdAt?.toMillis?.() ?? Date.now(),
       };
     });
-    const deduped = rankLeaderboard(raw, 10);
+    const deduped = rankLeaderboard(raw, LEADERBOARD_LIMIT);
     return await enrichEntriesWithLiveProfiles(deduped);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
@@ -182,11 +221,11 @@ export async function submitCloudClassicScore(payload: {
 export async function fetchCloudRushLeaderboard(): Promise<RushLeaderboardEntry[]> {
   const path = 'scores_rush';
   try {
-    // Query equality filter only (no composite index required), then deduplicate & sort fastest Top 10
+    // Query equality filter only (no composite index required), then deduplicate & sort fastest Top 20
     const q = query(
       collection(db, path),
       where('height', '==', SUMMIT_RUSH_HEIGHT),
-      limit(50)
+      limit(100)
     );
     const snap = await getDocs(q);
     const raw: RushLeaderboardEntry[] = snap.docs.map((d) => {
@@ -205,7 +244,7 @@ export async function fetchCloudRushLeaderboard(): Promise<RushLeaderboardEntry[
         createdAt: data.createdAt?.toMillis?.() ?? Date.now(),
       };
     });
-    const deduped = rankRushLeaderboard(raw, 10);
+    const deduped = rankRushLeaderboard(raw, LEADERBOARD_LIMIT);
     return await enrichEntriesWithLiveProfiles(deduped);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
@@ -256,10 +295,12 @@ export async function submitCloudRushScore(payload: {
 export async function createDuelRoom(
   hostUid: string,
   hostName: string,
-  isPublicMatchmaking: boolean
+  isPublicMatchmaking: boolean,
+  hostSkin: string = 'default'
 ): Promise<DuelRoomData> {
   const roomId = generateRoomCode();
   const safeName = hostName.trim().slice(0, 20) || 'NINJA';
+  const safeSkin = (hostSkin || 'default').slice(0, 64);
   const seed = generateSeed();
   const roomRef = doc(db, 'duel_rooms', roomId);
 
@@ -289,6 +330,7 @@ export async function createDuelRoom(
       stunUntilMs: 0,
       hits: 0,
       finishedAtMs: null,
+      skin: safeSkin,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -313,7 +355,8 @@ export async function createDuelRoom(
 export async function joinDuelRoomByCode(
   rawCode: string,
   guestUid: string,
-  guestName: string
+  guestName: string,
+  guestSkin: string = 'default'
 ): Promise<DuelRoomData> {
   const roomId = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (roomId.length < 4 || roomId.length > 10) {
@@ -341,6 +384,7 @@ export async function joinDuelRoomByCode(
   }
 
   const safeName = guestName.trim().slice(0, 20) || 'NINJA';
+  const safeSkin = (guestSkin || 'default').slice(0, 64);
   const startedAtMs = Date.now() + 3400; // 3-2-1-GAS countdown
 
   try {
@@ -361,6 +405,7 @@ export async function joinDuelRoomByCode(
       stunUntilMs: 0,
       hits: 0,
       finishedAtMs: null,
+      skin: safeSkin,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -378,7 +423,8 @@ export async function joinDuelRoomByCode(
 
 export async function findOrCreateQuickDuel(
   uid: string,
-  playerName: string
+  playerName: string,
+  playerSkin: string = 'default'
 ): Promise<{ room: DuelRoomData; joinedExisting: boolean }> {
   const path = 'duel_rooms';
   try {
@@ -392,7 +438,7 @@ export async function findOrCreateQuickDuel(
     for (const d of snap.docs) {
       const data = d.data() as DuelRoomData;
       if (data.hostUid !== uid) {
-        const joined = await joinDuelRoomByCode(data.roomId, uid, playerName);
+        const joined = await joinDuelRoomByCode(data.roomId, uid, playerName, playerSkin);
         return { room: joined, joinedExisting: true };
       }
     }
@@ -400,7 +446,7 @@ export async function findOrCreateQuickDuel(
     handleFirestoreError(error, OperationType.LIST, path);
   }
 
-  const created = await createDuelRoom(uid, playerName, true);
+  const created = await createDuelRoom(uid, playerName, true, playerSkin);
   return { room: created, joinedExisting: false };
 }
 
@@ -451,19 +497,30 @@ export async function pushDuelPlayerState(
     stunUntilMs: number;
     hits: number;
     finishedAtMs: number | null;
+    skin?: string;
+    emoteId?: string | null;
+    emoteSeq?: number;
   }
 ): Promise<void> {
   const ref = doc(db, 'duel_rooms', roomId, 'players', uid);
   try {
-    await updateDoc(ref, {
+    const updatePayload: Record<string, unknown> = {
       name: payload.name.trim().slice(0, 20) || 'NINJA',
       height: Math.min(200, Math.max(0, Math.round(payload.height))),
       side: payload.side,
       stunUntilMs: Math.max(0, Math.round(payload.stunUntilMs)),
       hits: Math.max(0, Math.round(payload.hits)),
       finishedAtMs: payload.finishedAtMs ? Math.round(payload.finishedAtMs) : null,
+      skin: (payload.skin || 'default').slice(0, 64),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (payload.emoteId !== undefined) {
+      updatePayload.emoteId = payload.emoteId ? String(payload.emoteId).slice(0, 24) : null;
+    }
+    if (payload.emoteSeq !== undefined) {
+      updatePayload.emoteSeq = Math.max(0, Math.floor(payload.emoteSeq));
+    }
+    await updateDoc(ref, updatePayload);
   } catch {
     // Throttle/transient drop ignored; next climb resyncs full height/side
   }

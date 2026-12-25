@@ -1,10 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { isSameSenderAsPrevious } from '../../game/guild';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  PresenceEntry,
+  formatLastSeen,
+  isPlayerOnline,
+  isSameSenderAsPrevious,
+} from '../../game/guild';
 import { PlayerProfile } from '../../services/authService';
 import {
   ChatMessageItem,
   FriendRequestItem,
   FriendshipItem,
+  markChatReadNow,
   removeFriendship,
   respondFriendRequest,
   sendFriendMessage,
@@ -12,13 +18,21 @@ import {
   subscribeFriendMessages,
   subscribeFriendships,
   subscribeIncomingFriendRequests,
+  subscribePresenceMap,
 } from '../../services/socialService';
+import { StyledNickname } from '../StyledNickname';
 
 interface FriendsTabProps {
   profile: PlayerProfile;
+  unreadByPair?: Record<string, number>;
+  onInspectPlayer?: (target: { uid?: string; ninjaId?: string }) => void;
 }
 
-export const FriendsTab: React.FC<FriendsTabProps> = ({ profile }) => {
+export const FriendsTab: React.FC<FriendsTabProps> = ({
+  profile,
+  unreadByPair = {},
+  onInspectPlayer,
+}) => {
   const [targetId, setTargetId] = useState('');
   const [requests, setRequests] = useState<FriendRequestItem[]>([]);
   const [friends, setFriends] = useState<FriendshipItem[]>([]);
@@ -28,6 +42,9 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({ profile }) => {
   const [busy, setBusy] = useState(false);
   const [infoMsg, setInfoMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [presenceMap, setPresenceMap] = useState<Record<string, PresenceEntry>>({});
+  const [totalPlayers, setTotalPlayers] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -38,22 +55,42 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({ profile }) => {
         prev ? list.find((f) => f.pairId === prev.pairId) || null : null
       );
     });
+    const unsubPresence = subscribePresenceMap((map, total) => {
+      setPresenceMap(map);
+      setTotalPlayers(total);
+    });
+    const ticker = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => {
       unsubReq();
       unsubFriends();
+      unsubPresence();
+      window.clearInterval(ticker);
     };
   }, [profile.uid]);
+
+  const onlineCount = useMemo(() => {
+    let count = 0;
+    for (const entry of Object.values(presenceMap)) {
+      if (isPlayerOnline(entry.lastSeenAtMs, nowMs, entry.isOnline)) count++;
+    }
+    return Math.max(1, count); // Current viewer is online
+  }, [presenceMap, nowMs]);
+
+  const totalCountDisplay = Math.max(totalPlayers, onlineCount);
 
   useEffect(() => {
     if (!activeFriend) {
       setMessages([]);
       return;
     }
+    markChatReadNow(profile.uid, `dm_${activeFriend.pairId}`);
     const unsub = subscribeFriendMessages(activeFriend.pairId, (msgs) => {
       setMessages(msgs);
+      const latestMs = msgs.length > 0 ? msgs[msgs.length - 1].createdAtMs : Date.now();
+      markChatReadNow(profile.uid, `dm_${activeFriend.pairId}`, latestMs);
     });
     return unsub;
-  }, [activeFriend]);
+  }, [activeFriend, profile.uid]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -100,6 +137,18 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({ profile }) => {
   };
 
   if (activeFriend) {
+    const friendEntry = presenceMap[activeFriend.friendUid];
+    const friendOnline = isPlayerOnline(
+      friendEntry?.lastSeenAtMs,
+      nowMs,
+      friendEntry?.isOnline
+    );
+    const friendStatusText = formatLastSeen(
+      friendEntry?.lastSeenAtMs,
+      nowMs,
+      friendEntry?.isOnline
+    );
+
     return (
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
         <div className="flex shrink-0 items-center justify-between gap-2 border-b-2 border-[#3b242e] pb-2">
@@ -111,11 +160,29 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({ profile }) => {
             >
               ←
             </button>
-            <div className="truncate font-pixel text-[11px] text-[#ffd43b]">
-              {activeFriend.friendName}
+            <div className="min-w-0">
+              <button
+                type="button"
+                onClick={() => onInspectPlayer?.({ uid: activeFriend.friendUid })}
+                className="truncate font-pixel text-[11px] text-[#ffd43b] hover:underline cursor-pointer"
+              >
+                {activeFriend.friendName}
+              </button>
+              <div
+                className={`mt-0.5 flex items-center gap-1 text-[10px] font-semibold ${
+                  friendOnline ? 'text-[#69db7c]' : 'text-[#a795b8]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-1.5 w-1.5 rounded-full ${
+                    friendOnline ? 'bg-[#69db7c]' : 'bg-[#6c6278]'
+                  }`}
+                />
+                <span>{friendStatusText}</span>
+              </div>
             </div>
           </div>
-          <span className="text-[10px] font-semibold text-[#8ce99a]">Chat Pribadi</span>
+          <span className="shrink-0 text-[10px] font-semibold text-[#8ce99a]">Chat Pribadi</span>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-2 border-[#3b242e] bg-[#140e21] p-2.5">
@@ -137,7 +204,17 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({ profile }) => {
                   >
                     {!sameAsPrev && (
                       <span className="mb-0.5 text-[10px] font-semibold text-[#b8a5cc]">
-                        {mine ? 'Kamu' : m.senderName}
+                        {mine ? (
+                          'Kamu'
+                        ) : (
+                          <StyledNickname
+                            name={m.senderName}
+                            nickStyleId={m.senderNickStyle}
+                            isGameMaster={Boolean(m.senderIsGameMaster)}
+                            className="font-semibold"
+                            wingClassName="h-3 w-3"
+                          />
+                        )}
                       </span>
                     )}
                     <div
@@ -237,6 +314,17 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({ profile }) => {
 
       {/* Friends list */}
       <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 border border-[#3b242e] bg-[#160f24] px-2.5 py-1.5 text-[10px] font-bold">
+          <span className="flex items-center gap-1.5 text-[#69db7c]">
+            <span className="inline-block h-2 w-2 rounded-full bg-[#69db7c]" />
+            Kage Online: {onlineCount}
+          </span>
+          {profile.isGameMaster && (
+            <span className="text-[#ffd43b]">
+              Total Ninja: {totalCountDisplay}
+            </span>
+          )}
+        </div>
         <div className="text-[10px] font-bold uppercase tracking-wider text-[#d4a359]">
           Daftar Teman ({friends.length})
         </div>
@@ -245,30 +333,61 @@ export const FriendsTab: React.FC<FriendsTabProps> = ({ profile }) => {
             Belum ada teman. Tambahkan ninja lain menggunakan ID Ninja mereka!
           </div>
         ) : (
-          friends.map((f) => (
-            <div
-              key={f.pairId}
-              className="flex items-center justify-between gap-2 border-2 border-[#3b242e] bg-[#181124] px-3 py-2"
-            >
-              <span className="truncate text-xs font-bold text-[#fff9e6]">{f.friendName}</span>
-              <div className="flex gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setActiveFriend(f)}
-                  className="pixel-btn cursor-pointer bg-[#d93829] px-2.5 py-1 text-[10px] font-bold text-white"
-                >
-                  CHAT
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void removeFriendship(f.pairId)}
-                  className="cursor-pointer border border-[#5c222e] bg-[#2a1622] px-2 py-1 text-[10px] font-semibold text-[#ff8787]"
-                >
-                  HAPUS
-                </button>
+          friends.map((f) => {
+            const entry = presenceMap[f.friendUid];
+            const online = isPlayerOnline(entry?.lastSeenAtMs, nowMs, entry?.isOnline);
+            const statusText = formatLastSeen(entry?.lastSeenAtMs, nowMs, entry?.isOnline);
+            const unread = unreadByPair[f.pairId] || 0;
+            return (
+              <div
+                key={f.pairId}
+                className="flex items-center justify-between gap-2 border-2 border-[#3b242e] bg-[#181124] px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onInspectPlayer?.({ uid: f.friendUid })}
+                    className="truncate text-xs font-bold text-[#fff9e6] hover:text-[#ffd43b] hover:underline cursor-pointer text-left"
+                  >
+                    {f.friendName}
+                  </button>
+                  <div
+                    className={`mt-0.5 flex items-center gap-1 text-[10px] font-semibold ${
+                      online ? 'text-[#69db7c]' : 'text-[#a795b8]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
+                        online ? 'bg-[#69db7c]' : 'bg-[#6c6278]'
+                      }`}
+                    />
+                    <span className="truncate">{statusText}</span>
+                  </div>
+                </div>
+                <div className="flex gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveFriend(f)}
+                    className="pixel-btn relative cursor-pointer bg-[#d93829] px-2.5 py-1 text-[10px] font-bold text-white"
+                  >
+                    CHAT
+                    {unread > 0 && (
+                      <span className="absolute -right-1.5 -top-1.5 flex min-w-[16px] items-center justify-center rounded-full border border-[#1a0b24] bg-[#ffd43b] px-1 text-[8px] font-extrabold text-[#1a0b24]">
+                        {unread > 9 ? '9+' : unread}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void removeFriendship(f.pairId)}
+                    className="cursor-pointer border border-[#5c222e] bg-[#2a1622] px-2 py-1 text-[10px] font-semibold text-[#ff8787]"
+                  >
+                    HAPUS
+                  </button>
+                </div>
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

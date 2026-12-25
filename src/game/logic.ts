@@ -21,6 +21,8 @@ import {
 export const VISIBLE_TREE_BUFFER = 22;
 export const SAFE_OPENING_SEGMENTS = 3;
 export const COIN_BONUS_POINTS = 5;
+export const COIN_MIN_HEIGHT = 15;
+export const LOOT_MIN_HEIGHT = 50;
 
 export function createSeededRng(seed: number): () => number {
   let s = (Math.floor(Math.abs(seed)) || 1) >>> 0;
@@ -41,7 +43,7 @@ export function getDifficultyParams(height: number): DifficultyParams {
   return {
     branchChance: 0.52 + t * 0.36,
     switchChance: 0.42 + t * 0.34,
-    coinChance: 0.16,
+    coinChance: 0.08,
     comboDuration: Math.max(0.72, 1.45 - t * 0.65),
     windStrength: 0.6 + t * 1.4,
   };
@@ -70,8 +72,9 @@ export function generateNextSegment(
   rng: () => number = Math.random,
   targetHeight: number | null = null,
   mode: GameMode = 'classic',
-  coinMultiplier: 1 | 2 | 3 = 1,
-  snowActive = false
+  coinMultiplier: number = 1,
+  snowActive = false,
+  soulActive = false
 ): TreeSegment {
   const barkVariant = Math.floor(rng() * 4);
 
@@ -84,6 +87,7 @@ export function generateNextSegment(
       coin: null,
       timeBonus: null,
       snowflake: null,
+      soul: null,
       barkVariant,
     };
   }
@@ -105,18 +109,29 @@ export function generateNextSegment(
   let coin: Side | null = null;
   let timeBonus: Side | null = null;
   let snowflake: Side | null = null;
+  let soul: Side | null = null;
+
+  // Draw pickup RNG rolls unconditionally so branch layouts NEVER desync across players
+  // when coinMultiplier, snowActive, soulActive, or mode differ!
+  const safeLaneRoll = rng();
+  const coinRoll = rng();
+  const snowRoll = rng();
+  const soulRoll = rng();
 
   const safeLane: Side =
-    branch === 'left' ? 'right' : branch === 'right' ? 'left' : rng() < 0.5 ? 'left' : 'right';
+    branch === 'left' ? 'right' : branch === 'right' ? 'left' : safeLaneRoll < 0.5 ? 'left' : 'right';
 
   const effectiveCoinChance = Math.min(0.65, diff.coinChance * coinMultiplier);
 
   // In Kilat Puncak mode, place challenging +2.5s hourglass pickups periodically on safe lanes!
+  // Loot gates: Coins start at 15m, Soul/Snow/Event tokens start at 50m.
   if (mode === 'rush' && index >= 7 && index < (targetHeight ?? 80) - 3 && index % 8 === 0) {
     timeBonus = safeLane;
-  } else if (index >= SAFE_OPENING_SEGMENTS + 1 && rng() < effectiveCoinChance) {
+  } else if (index >= COIN_MIN_HEIGHT && coinRoll < effectiveCoinChance) {
     coin = safeLane;
-  } else if (snowActive && index >= SAFE_OPENING_SEGMENTS + 1 && rng() < 0.22) {
+  } else if (soulActive && index >= LOOT_MIN_HEIGHT && soulRoll < (snowActive ? 0.16 : 0.24)) {
+    soul = safeLane;
+  } else if (snowActive && index >= LOOT_MIN_HEIGHT && snowRoll < 0.22) {
     snowflake = safeLane;
   }
 
@@ -128,6 +143,7 @@ export function generateNextSegment(
     coin,
     timeBonus,
     snowflake,
+    soul,
     barkVariant,
   };
 }
@@ -137,8 +153,9 @@ export function createInitialTree(
   rng: () => number = Math.random,
   targetHeight: number | null = null,
   mode: GameMode = 'classic',
-  coinMultiplier: 1 | 2 | 3 = 1,
-  snowActive = false
+  coinMultiplier: number = 1,
+  snowActive = false,
+  soulActive = false
 ): { segments: TreeSegment[]; nextSegmentId: number } {
   const segments: TreeSegment[] = [];
   let prevBranch: BranchSide = 'none';
@@ -153,7 +170,8 @@ export function createInitialTree(
       targetHeight,
       mode,
       coinMultiplier,
-      snowActive
+      snowActive,
+      soulActive
     );
     segments.push(seg);
     prevBranch = seg.branch;
@@ -173,8 +191,9 @@ export function createInitialGameState(
   rng: () => number = Math.random,
   mode: GameMode = 'classic',
   customTargetHeight?: number | null,
-  coinMultiplier: 1 | 2 | 3 = 1,
-  snowActive = false
+  coinMultiplier: number = 1,
+  snowActive = false,
+  soulActive = false
 ): CoreGameState {
   const targetHeight = customTargetHeight !== undefined ? customTargetHeight : getTargetHeightForMode(mode);
   const { segments, nextSegmentId } = createInitialTree(
@@ -183,7 +202,8 @@ export function createInitialGameState(
     targetHeight,
     mode,
     coinMultiplier,
-    snowActive
+    snowActive,
+    soulActive
   );
   return {
     mode,
@@ -195,6 +215,7 @@ export function createInitialGameState(
     targetHeight,
     coins: 0,
     snowflakes: 0,
+    souls: 0,
     comboCount: 0,
     comboMultiplier: 1,
     bestCombo: 0,
@@ -216,8 +237,9 @@ export function attemptClimb(
   state: CoreGameState,
   chosenSide: Side,
   rng: () => number = Math.random,
-  coinMultiplier: 1 | 2 | 3 = 1,
-  snowActive = false
+  coinMultiplier: number = 1,
+  snowActive = false,
+  soulActive = false
 ): ClimbResult {
   if (state.phase !== 'playing' || state.stunRemaining > 0) {
     return {
@@ -228,6 +250,7 @@ export function attemptClimb(
       collectedCoin: false,
       collectedTimeBonus: false,
       collectedSnowflake: false,
+      collectedSoul: false,
       pointsEarned: 0,
       leveledUpCombo: false,
       biomeChanged: false,
@@ -246,6 +269,7 @@ export function attemptClimb(
       collectedCoin: false,
       collectedTimeBonus: false,
       collectedSnowflake: false,
+      collectedSoul: false,
       pointsEarned: 0,
       leveledUpCombo: false,
       biomeChanged: false,
@@ -271,6 +295,7 @@ export function attemptClimb(
         collectedCoin: false,
         collectedTimeBonus: false,
         collectedSnowflake: false,
+        collectedSoul: false,
         pointsEarned: 0,
         leveledUpCombo: false,
         biomeChanged: false,
@@ -291,6 +316,7 @@ export function attemptClimb(
       collectedCoin: false,
       collectedTimeBonus: false,
       collectedSnowflake: false,
+      collectedSoul: false,
       pointsEarned: 0,
       leveledUpCombo: false,
       biomeChanged: false,
@@ -306,6 +332,7 @@ export function attemptClimb(
   const collectedCoin = targetSegment.coin === chosenSide;
   const collectedTimeBonus = state.mode === 'rush' && targetSegment.timeBonus === chosenSide;
   const collectedSnowflake = targetSegment.snowflake === chosenSide;
+  const collectedSoul = targetSegment.soul === chosenSide;
   const basePoints = nextMultiplier;
   const pointsEarned = basePoints + (collectedCoin ? COIN_BONUS_POINTS : 0);
 
@@ -321,12 +348,14 @@ export function attemptClimb(
   const reachedSummit = state.targetHeight !== null && nextHeight >= state.targetHeight;
 
   let nextSegments = state.segments.map((seg) =>
-    (collectedCoin || collectedTimeBonus || collectedSnowflake) && seg.id === targetSegment.id
+    (collectedCoin || collectedTimeBonus || collectedSnowflake || collectedSoul) &&
+    seg.id === targetSegment.id
       ? {
           ...seg,
           coin: collectedCoin ? null : seg.coin,
           timeBonus: collectedTimeBonus ? null : seg.timeBonus,
           snowflake: collectedSnowflake ? null : seg.snowflake,
+          soul: collectedSoul ? null : seg.soul,
         }
       : seg
   );
@@ -343,7 +372,8 @@ export function attemptClimb(
       state.targetHeight,
       state.mode,
       coinMultiplier,
-      snowActive
+      snowActive,
+      soulActive
     );
     nextSegments.push(newSeg);
   }
@@ -358,6 +388,7 @@ export function attemptClimb(
       score: state.score + pointsEarned,
       coins: state.coins + (collectedCoin ? 1 : 0),
       snowflakes: state.snowflakes + (collectedSnowflake ? 1 : 0),
+      souls: state.souls + (collectedSoul ? 1 : 0),
       comboCount: nextComboCount,
       comboMultiplier: nextMultiplier,
       bestCombo: nextBestCombo,
@@ -375,6 +406,7 @@ export function attemptClimb(
     collectedCoin,
     collectedTimeBonus,
     collectedSnowflake,
+    collectedSoul,
     pointsEarned,
     leveledUpCombo,
     biomeChanged,

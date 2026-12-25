@@ -7,6 +7,7 @@ import {
   getEffectiveCoinRainState,
   getNextFridayCoinRainText,
   isSnowEventActive,
+  isSoulEventActive,
 } from '../game/events';
 import { SPECIAL_TITLE_IDS, SPECIAL_TITLE_RANKS, SpecialTitleId } from '../game/ranks';
 import { PlayerProfile } from '../services/authService';
@@ -88,6 +89,7 @@ export const EventModal: React.FC<EventModalProps> = ({
   const effectiveConfig = eventsConfig || DEFAULT_GLOBAL_EVENTS;
   const coinRain = getEffectiveCoinRainState(effectiveConfig, nowMs);
   const snowActive = isSnowEventActive(effectiveConfig, nowMs);
+  const soulActive = isSoulEventActive(effectiveConfig, nowMs);
   const gmCoinActive =
     effectiveConfig.coinRainEnabled &&
     (effectiveConfig.coinRainUntilMs === null || effectiveConfig.coinRainUntilMs > nowMs);
@@ -137,6 +139,29 @@ export const EventModal: React.FC<EventModalProps> = ({
       );
     } catch (err) {
       showNotice('err', err instanceof Error ? err.message : 'Gagal mengubah tema salju.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSetSoulEvent = async (enabled: boolean, durationMs: number | null) => {
+    if (!isGM) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await updateGlobalEvents({
+        ...effectiveConfig,
+        soulEnabled: enabled,
+        soulUntilMs: enabled && durationMs !== null ? Date.now() + durationMs : null,
+      });
+      showNotice(
+        'ok',
+        enabled
+          ? `Event Soul diaktifkan${durationMs ? ` (${formatRemainingDuration(durationMs)})` : ' (Manual)'}!`
+          : 'Event Soul dimatikan.'
+      );
+    } catch (err) {
+      showNotice('err', err instanceof Error ? err.message : 'Gagal mengubah Event Soul.');
     } finally {
       setBusy(false);
     }
@@ -339,10 +364,10 @@ export const EventModal: React.FC<EventModalProps> = ({
                     </h3>
                     <p className="mt-1 text-xs font-semibold text-[#f8efd4]">
                       {coinRain.source === 'gm'
-                        ? 'Event Game Master sedang aktif! Koin muncul 3× lebih banyak.'
+                        ? 'Hujan Koin 3× sedang berlangsung! Kumpulkan koin sebanyak mungkin!'
                         : coinRain.source === 'friday_auto'
-                          ? 'Jadwal Jumat 15:00–16:00 WIB aktif! Koin muncul 2× lebih banyak.'
-                          : 'Jadwal rutin tiap Jumat pukul 15:00–16:00 WIB (2× Koin).'}
+                          ? 'Hujan Koin Jumat 2× sedang berlangsung! Saatnya berburu koin!'
+                          : 'Setiap Jumat pukul 15:00–16:00 WIB, koin muncul 2× lebih banyak!'}
                     </p>
                     <p className="mt-1 text-[11px] font-bold text-[#ffe066]">
                       {coinRain.active
@@ -410,8 +435,8 @@ export const EventModal: React.FC<EventModalProps> = ({
                     </h3>
                     <p className="mt-1 text-xs font-semibold text-[#f8efd4]">
                       {snowActive
-                        ? 'Salju turun ringan di layar & keping ❄ muncul di dahan aman!'
-                        : 'Saat aktif, layar berubah tema salju dan keping ❄ bisa dikumpulkan untuk skin Santa Rusa 2026.'}
+                        ? 'Salju sudah turun! Saatnya kumpulkan keping es ❄ untuk skin Santa Rusa 2026!'
+                        : 'Event musiman spesial! Saat salju turun, kumpulkan keping es ❄ untuk membuka skin Santa Rusa 2026.'}
                     </p>
                     <p className="mt-1 text-[11px] font-bold text-[#a5d8ff]">
                       {snowActive
@@ -454,6 +479,75 @@ export const EventModal: React.FC<EventModalProps> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleSetSnowEvent(false, null)}
+                          className="pixel-btn font-pixel cursor-pointer bg-[#c92a2a] px-2 py-1.5 text-[8px] text-[#fff9e6]"
+                        >
+                          MATIKAN
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Soul Event Card */}
+              <div
+                className={`border-2 p-3 ${
+                  soulActive
+                    ? 'border-[#66d9e8] bg-[#0f2633]'
+                    : 'border-[#402d5c] bg-[#1e1430]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="font-pixel text-[10px] sm:text-[11px] text-[#66d9e8]">
+                      👻 EVENT SOUL
+                    </h3>
+                    <p className="mt-1 text-xs font-semibold text-[#f8efd4]">
+                      {soulActive
+                        ? 'Event Soul aktif! Kumpulkan orb Soul 👻 untuk membuka skin Iblis, Malaikat, & Roh Biru!'
+                        : 'Event spesial untuk mengumpulkan Soul 👻 dan membuka skin Epic & Legend eksklusif.'}
+                    </p>
+                    <p className="mt-1 text-[11px] font-bold text-[#99e9f2]">
+                      {soulActive
+                        ? effectiveConfig.soulUntilMs
+                          ? `Sisa waktu: ${formatRemainingDuration(effectiveConfig.soulUntilMs - nowMs)}`
+                          : 'Aktif manual oleh Game Master'
+                        : 'Menunggu diaktifkan oleh Game Master'}
+                    </p>
+                  </div>
+                  <span
+                    className={`font-pixel shrink-0 px-2 py-1 text-[8px] border border-[#0d0814] ${
+                      soulActive
+                        ? 'bg-[#66d9e8] text-[#0c2238]'
+                        : 'bg-[#2a213d] text-[#b8a5cc]'
+                    }`}
+                  >
+                    {soulActive ? 'AKTIF' : 'OFF'}
+                  </span>
+                </div>
+
+                {isGM && (
+                  <div className="mt-3 border-t border-[#265066] pt-2.5">
+                    <p className="font-pixel mb-1.5 text-[8px] text-[#99e9f2]">
+                      KONTROL GM (EVENT SOUL):
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {DURATION_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSetSoulEvent(true, opt.ms)}
+                          className="pixel-btn font-pixel cursor-pointer bg-[#0b7285] px-2 py-1.5 text-[8px] text-[#e3fafc]"
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                      {soulActive && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSetSoulEvent(false, null)}
                           className="pixel-btn font-pixel cursor-pointer bg-[#c92a2a] px-2 py-1.5 text-[8px] text-[#fff9e6]"
                         >
                           MATIKAN
@@ -528,7 +622,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                       <img
                         src={newsPhoto}
                         alt="Pratinjau foto berita"
-                        className="h-14 w-20 object-cover border border-[#d4a359]"
+                        className="max-h-24 w-auto max-w-[140px] object-contain bg-[#120b1f] border border-[#d4a359]"
                       />
                       <button
                         type="button"
@@ -614,7 +708,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                       <img
                         src={item.imageDataUrl}
                         alt={item.title}
-                        className="mt-1 max-h-52 w-full object-cover border-2 border-[#d4a359]"
+                        className="mt-1 max-h-96 h-auto w-full object-contain bg-[#120b1f] border-2 border-[#d4a359]"
                       />
                     )}
                   </article>

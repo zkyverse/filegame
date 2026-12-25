@@ -182,20 +182,20 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           )}
         </div>
 
-        {/* Automatic Top 10 Online status (no manual save button needed!) */}
+        {/* Automatic Top 20 Online status (no manual save button needed!) */}
         {autoSaveStatus === 'saving' && (
           <div className="border-2 border-[#d4a359] bg-[#241b35] px-3 py-2 text-center text-xs font-semibold text-[#ffe066]">
-            Mengirim rekor ke papan skor online Top 10...
+            Mengirim rekor ke papan skor online Top 20...
           </div>
         )}
         {autoSaveStatus === 'saved_online' && (
           <div className="border-2 border-[#2b8a3e] bg-[#143322]/75 px-3 py-2 text-center text-xs font-semibold text-[#b2f2bb]">
-            Rekor otomatis masuk leaderboard Top 10 online!
+            Rekor otomatis masuk leaderboard Top 20 online!
           </div>
         )}
         {autoSaveStatus === 'login_hint' && (
           <div className="flex items-center justify-between gap-2 border-2 border-[#5c4178] bg-[#1e152c] px-3 py-2 text-xs text-[#e8ddf2]">
-            <span>Masuk akun agar rekor otomatis masuk Top 10 online.</span>
+            <span>Masuk akun agar rekor otomatis masuk Top 20 online.</span>
             <button
               type="button"
               onClick={onOpenAuth}
@@ -215,7 +215,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                 onClick={onOpenLeaderboard}
                 className="cursor-pointer text-[#ffe066] underline underline-offset-2 hover:text-white"
               >
-                Lihat Top 10
+                Lihat Top 20
               </button>
             </div>
             <div className="flex flex-col divide-y divide-[#2e2038] bg-[#181124] px-3 py-1">

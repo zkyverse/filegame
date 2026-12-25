@@ -1,3 +1,5 @@
+import type { SpecialTitleId } from './ranks';
+
 export type Side = 'left' | 'right';
 export type BranchSide = Side | 'none';
 export type GameMode = 'classic' | 'rush' | 'duel';
@@ -13,6 +15,7 @@ export interface TreeSegment {
   coin: Side | null;
   timeBonus: Side | null;
   snowflake: Side | null;
+  soul?: Side | null;
   barkVariant: number;
 }
 
@@ -26,6 +29,7 @@ export interface CoreGameState {
   targetHeight: number | null; // 80 for rush, 100 for duel, null for classic endless
   coins: number;
   snowflakes: number;
+  souls: number;
   comboCount: number;
   comboMultiplier: number;
   bestCombo: number;
@@ -58,6 +62,7 @@ export interface ClimbResult {
   collectedCoin: boolean;
   collectedTimeBonus: boolean;
   collectedSnowflake: boolean;
+  collectedSoul: boolean;
   pointsEarned: number;
   leveledUpCombo: boolean;
   biomeChanged: boolean;
@@ -72,7 +77,10 @@ export interface LeaderboardEntry {
   bestCombo: number;
   biome: BiomeId;
   title?: string;
+  trophies?: number;
+  specialTitle?: SpecialTitleId | null;
   isGameMaster?: boolean;
+  nickStyle?: string | null;
   createdAt: number;
 }
 
@@ -84,7 +92,10 @@ export interface RushLeaderboardEntry {
   height: number;
   bestCombo: number;
   title?: string;
+  trophies?: number;
+  specialTitle?: SpecialTitleId | null;
   isGameMaster?: boolean;
+  nickStyle?: string | null;
   createdAt: number;
 }
 
@@ -100,6 +111,7 @@ export interface RunSummary {
   bestCombo: number;
   coins: number;
   snowflakes: number;
+  souls: number;
   hitsTaken: number;
   biome: BiomeId;
   hitSide: Side | null;
@@ -118,6 +130,7 @@ export interface HudSnapshot {
   timeRemainingMs: number;
   coins: number;
   snowflakes: number;
+  souls: number;
   comboCount: number;
   comboMultiplier: number;
   comboTimer: number;
@@ -128,7 +141,7 @@ export interface HudSnapshot {
   runSummary: RunSummary | null;
 }
 
-export const LEADERBOARD_LIMIT = 10;
+export const LEADERBOARD_LIMIT = 20;
 export const SUMMIT_RUSH_TARGET = 80;
 export const RUSH_START_SECONDS = 18.0;
 export const RUSH_TIME_BONUS_SECONDS = 2.5;

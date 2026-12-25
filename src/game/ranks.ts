@@ -77,28 +77,65 @@ export const TITLE_TIERS: TitleRankInfo[] = [
     isGameMaster: false,
   },
   {
-    id: 'amethyst',
-    label: 'Legenda Rembulan',
-    minTrophies: 280,
-    maxTrophies: 399,
-    primary: '#9775fa',
-    secondary: '#2b164d',
-    accent: '#ffd43b',
-    glow: 'rgba(151, 117, 250, 0.5)',
-    isGameMaster: false,
-  },
-  {
     id: 'shogun',
     label: 'Shogun Puncak',
-    minTrophies: 400,
-    maxTrophies: null,
+    minTrophies: 320,
+    maxTrophies: 599,
     primary: '#f59f00',
     secondary: '#4f1b0d',
     accent: '#fff3bf',
     glow: 'rgba(255, 212, 59, 0.55)',
     isGameMaster: false,
   },
+  {
+    id: 'amethyst',
+    label: 'Legenda Rembulan',
+    minTrophies: 600,
+    maxTrophies: null,
+    primary: '#9775fa',
+    secondary: '#2b164d',
+    accent: '#ffd43b',
+    glow: 'rgba(177, 151, 252, 0.65)',
+    isGameMaster: false,
+  },
 ];
+
+export const LEGEND_RANK_MIN_TROPHIES = 600;
+export const DECAY_FLOOR_TROPHIES = 590;
+export const DECAY_PER_DAY_TROPHIES = 15;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface InactivityDecayResult {
+  newTrophies: number;
+  deducted: number;
+  daysMissed: number;
+}
+
+/**
+ * If a player is in Legenda Rembulan (600+ trophies) and has not played for >= 24 hours,
+ * deduct 15 trophies per full missed day down to a safe floor of 590 (Shogun Puncak).
+ */
+export function computeInactivityDecay(
+  trophies: number,
+  lastPlayedAtMs: number | null | undefined,
+  nowMs: number = Date.now()
+): InactivityDecayResult {
+  const safeTrophies = Math.max(0, Math.floor(Number.isFinite(trophies) ? trophies : 0));
+  if (safeTrophies < LEGEND_RANK_MIN_TROPHIES || !lastPlayedAtMs || !Number.isFinite(lastPlayedAtMs)) {
+    return { newTrophies: safeTrophies, deducted: 0, daysMissed: 0 };
+  }
+  const elapsedMs = nowMs - lastPlayedAtMs;
+  if (elapsedMs < ONE_DAY_MS) {
+    return { newTrophies: safeTrophies, deducted: 0, daysMissed: 0 };
+  }
+  const daysMissed = Math.floor(elapsedMs / ONE_DAY_MS);
+  const newTrophies = Math.max(DECAY_FLOOR_TROPHIES, safeTrophies - daysMissed * DECAY_PER_DAY_TROPHIES);
+  return {
+    newTrophies,
+    deducted: safeTrophies - newTrophies,
+    daysMissed,
+  };
+}
 
 export const SPECIAL_TITLE_RANKS: Record<SpecialTitleId, TitleRankInfo> = {
   vip: {

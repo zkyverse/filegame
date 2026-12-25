@@ -115,12 +115,18 @@ export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
             </>
           )}
 
-          {/* Extra sovereign top & bottom jewel ornaments exclusively for Game Master */}
+          {/* Extra sovereign top & bottom jewel ornaments for Game Master & Legenda Rembulan (600+) */}
           {gm && (
             <>
               <path d="M98 2 L110 7 L122 2 Z" fill="#fff9db" />
               <path d="M98 42 L110 37 L122 42 Z" fill="#ffd43b" />
               <rect x="108" y="0" width="4" height="4" transform="rotate(45 110 2)" fill="#ff6b6b" />
+            </>
+          )}
+          {!gm && rank.id === 'amethyst' && (
+            <>
+              <path d="M100 2 L110 6 L120 2 Z" fill="#ffd43b" />
+              <path d="M100 42 L110 38 L120 42 Z" fill="#c084fc" />
             </>
           )}
         </svg>
@@ -178,6 +184,17 @@ export const TitleCrestBadge: React.FC<TitleCrestBadgeProps> = ({
               />
               <polygon points="14,7 20,14 14,21 8,14" fill="#ffd43b" />
               <circle cx="14" cy="14" r="2.2" fill="#fff9db" />
+            </>
+          ) : rank.id === 'amethyst' ? (
+            <>
+              <circle cx="14" cy="14" r="10.5" fill="#2b164d" stroke="#ffd43b" strokeWidth="1.8" />
+              <path
+                d="M17 6.5 A7.5 7.5 0 1 0 17 21.5 A6 6 0 1 1 17 6.5 Z"
+                fill="#e5dbff"
+                stroke="#9775fa"
+                strokeWidth="0.9"
+              />
+              <polygon points="18,9 19,11.5 21.5,12 19.5,13.8 20,16.5 18,15 16,16.5 16.5,13.8 14.5,12 17,11.5" fill="#ffd43b" />
             </>
           ) : (
             <>

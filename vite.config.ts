@@ -12,9 +12,10 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: [],
         manifest: {
           id: '/',
+          lang: 'id',
           name: 'Kage Climb',
           short_name: 'KageClimb',
           description: 'Game ninja 2D retro memanjat pohon dengan mode Bayangan, Kilat Puncak, dan Duel Kembar online.',
@@ -46,9 +47,25 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,png,svg,woff,woff2,mp3}'],
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          globPatterns: ['**/*.{js,css,html,png,svg,woff,woff2}'],
+          navigateFallbackDenylist: [/^\/__/],
+          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: /\/assets\/aistudio\/.*\.mp3$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'kage-bgm-cache',
+                rangeRequests: true,
+                expiration: {
+                  maxEntries: 6,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200, 206],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

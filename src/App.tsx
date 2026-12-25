@@ -2,23 +2,35 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
 import { DuelArena } from './components/DuelArena';
 import { DuelLobbyModal } from './components/DuelLobbyModal';
+import { QrisPurchaseModal, QrisTargetItem } from './components/EmoteBar';
 import { EventModal } from './components/EventModal';
 import { GameOverModal, PauseModal } from './components/GameModals';
+import { GmPanelModal } from './components/GmPanelModal';
 import { HudOverlay } from './components/HudOverlay';
 import { LeaderboardModal, LeaderboardTab } from './components/LeaderboardModal';
+import { PlayerInspectModal } from './components/PlayerInspectModal';
 import { ShopModal } from './components/ShopModal';
-import { SocialModal } from './components/SocialModal';
+import { SocialModal, SocialTabId } from './components/SocialModal';
 import { ActiveWarDuelContext } from './components/social/GuildWarsTab';
 import { TitleOverlay } from './components/TitleOverlay';
+import { TitleTiersModal } from './components/TitleTiersModal';
+import { setActiveBgmTrack } from './game/audio';
+import { EmoteId } from './game/emotes';
 import { KageClimbEngine } from './game/engine';
 import {
   DEFAULT_GLOBAL_EVENTS,
   GlobalEventsConfig,
   getEffectiveCoinRainState,
+  getEffectiveSeasonalEvent,
+  isBroadcastBannerActive,
+  isGuildMissionActive,
   isSnowEventActive,
+  isSoulEventActive,
 } from './game/events';
 import { rankLeaderboard, rankRushLeaderboard } from './game/logic';
 import { getTitleRank, isGameMasterAccount } from './game/ranks';
+import { SeasonClaimDoc } from './game/seasons';
+import { NinjaSkinDef, registerCustomSkins } from './game/skins';
 import { loadLeaderboard, loadMuted } from './game/storage';
 import {
   LEADERBOARD_LIMIT,
@@ -32,9 +44,21 @@ import {
   PlayerProfile,
   ensureUserProfile,
   isExplicitAuthInProgress,
+  logoutAccount,
   subscribeAuthState,
+  touchLastPlayedAt,
 } from './services/authService';
-import { addWalletCurrency, subscribeGlobalEvents } from './services/economyService';
+import {
+  BanRecord,
+  QrisOrderDoc,
+  addWalletCurrency,
+  checkUserBan,
+  claimSeasonReward,
+  subscribeCustomSkins,
+  subscribeGlobalEvents,
+  subscribeMyQrisOrders,
+  subscribeMySeasonClaims,
+} from './services/economyService';
 import {
   DuelRoomData,
   fetchCloudClassicLeaderboard,
@@ -42,7 +66,14 @@ import {
   submitCloudClassicScore,
   submitCloudRushScore,
 } from './services/gameCloudService';
-import { recordGuildWarRoundResult } from './services/socialService';
+import {
+  recordGuildMissionClimb,
+  recordGuildWarRoundResult,
+  subscribeFriendUnreadCount,
+  subscribeFriendships,
+  subscribeGuildUnreadCount,
+  updateMyPresence,
+} from './services/socialService';
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -53,12 +84,31 @@ export default function App() {
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showSocialModal, setShowSocialModal] = useState(false);
+  const [socialInitialTab, setSocialInitialTab] = useState<SocialTabId>('friends');
+  const [socialFromDuelLobby, setSocialFromDuelLobby] = useState(false);
   const [showShopModal, setShowShopModal] = useState(false);
   const [showEventModal, setShowEventModal] = useState(false);
+  const [showGmPanel, setShowGmPanel] = useState(false);
+  const [showTitleTiersModal, setShowTitleTiersModal] = useState(false);
   const [showDuelLobby, setShowDuelLobby] = useState(false);
+  const [inspectTarget, setInspectTarget] = useState<{
+    uid?: string | null;
+    ninjaId?: string | null;
+    isSelf?: boolean;
+  } | null>(null);
+  const [buyingQrisItem, setBuyingQrisItem] = useState<QrisTargetItem | null>(null);
+  const [friendPairIds, setFriendPairIds] = useState<string[]>([]);
+  const [friendUnreadTotal, setFriendUnreadTotal] = useState(0);
+  const [friendUnreadByPair, setFriendUnreadByPair] = useState<Record<string, number>>({});
+  const [guildUnreadCount, setGuildUnreadCount] = useState(0);
   const [activeDuelRoom, setActiveDuelRoom] = useState<DuelRoomData | null>(null);
   const [activeWarContext, setActiveWarContext] = useState<ActiveWarDuelContext | null>(null);
   const [eventsConfig, setEventsConfig] = useState<GlobalEventsConfig>(DEFAULT_GLOBAL_EVENTS);
+  const [customSkins, setCustomSkins] = useState<NinjaSkinDef[]>([]);
+  const [myQrisOrders, setMyQrisOrders] = useState<QrisOrderDoc[]>([]);
+  const [mySeasonClaims, setMySeasonClaims] = useState<SeasonClaimDoc[]>([]);
+  const [banRecord, setBanRecord] = useState<BanRecord | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [eventTickNow, setEventTickNow] = useState(() => Date.now());
 
   const [cloudClassic, setCloudClassic] = useState<LeaderboardEntry[]>([]);
@@ -83,6 +133,7 @@ export default function App() {
       timeRemainingMs: 0,
       coins: 0,
       snowflakes: 0,
+      souls: 0,
       comboCount: 0,
       comboMultiplier: 1,
       comboTimer: 0,
@@ -123,8 +174,14 @@ export default function App() {
             coins: 0,
             crystals: 0,
             snowflakes: 0,
+            souls: 0,
+            eventTokens: 0,
             ownedSkins: ['default'],
             equippedSkin: 'default',
+            ownedEmotes: ['wave'],
+            ownedNickStyles: ['default'],
+            equippedNickStyle: 'default',
+            bio: '',
             specialTitle: null,
           });
         });
@@ -132,15 +189,114 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Subscribe to GM global events config & refresh Friday 15:00-16:00 WIB clock every 30s
+  // Subscribe to GM global events config, custom skins registry & refresh WIB clock every 30s
   useEffect(() => {
-    const unsub = subscribeGlobalEvents(setEventsConfig);
+    const unsubEvents = subscribeGlobalEvents(setEventsConfig);
+    const unsubSkins = subscribeCustomSkins((skins) => {
+      registerCustomSkins(skins);
+      setCustomSkins(skins);
+    });
     const interval = window.setInterval(() => setEventTickNow(Date.now()), 30000);
     return () => {
-      unsub();
+      unsubEvents();
+      unsubSkins();
       window.clearInterval(interval);
     };
   }, []);
+
+  // Subscribe to per-user ban status, season reward claims, and QRIS orders
+  useEffect(() => {
+    if (!profile?.uid) {
+      setBanRecord(null);
+      setMySeasonClaims([]);
+      setMyQrisOrders([]);
+      return;
+    }
+    const uid = profile.uid;
+    let active = true;
+    void checkUserBan(uid).then((rec) => {
+      if (active) setBanRecord(rec);
+    });
+    const unsubClaims = subscribeMySeasonClaims(uid, setMySeasonClaims);
+    const unsubOrders = subscribeMyQrisOrders(uid, setMyQrisOrders);
+    return () => {
+      active = false;
+      unsubClaims();
+      unsubOrders();
+    };
+  }, [profile?.uid]);
+
+  // Sync GM-selected global BGM track
+  useEffect(() => {
+    setActiveBgmTrack(eventsConfig.activeBgmId || 'default', false);
+  }, [eventsConfig.activeBgmId]);
+
+  // Subscribe to friendships & unread chat notification counts
+  useEffect(() => {
+    if (!profile?.uid) {
+      setFriendPairIds([]);
+      setFriendUnreadTotal(0);
+      setFriendUnreadByPair({});
+      setGuildUnreadCount(0);
+      return;
+    }
+    const unsubFriends = subscribeFriendships(profile.uid, (list) => {
+      setFriendPairIds(list.map((f) => f.pairId));
+    });
+    const unsubGuildUnread = subscribeGuildUnreadCount(
+      profile.uid,
+      profile.guildId,
+      setGuildUnreadCount
+    );
+    return () => {
+      unsubFriends();
+      unsubGuildUnread();
+    };
+  }, [profile?.uid, profile?.guildId]);
+
+  useEffect(() => {
+    if (!profile?.uid || friendPairIds.length === 0) {
+      setFriendUnreadTotal(0);
+      setFriendUnreadByPair({});
+      return;
+    }
+    return subscribeFriendUnreadCount(profile.uid, friendPairIds, (total, byPair) => {
+      setFriendUnreadTotal(total);
+      setFriendUnreadByPair(byPair);
+    });
+  }, [profile?.uid, friendPairIds]);
+
+  // Online presence heartbeat (every 25s while visible + focus/online + pagehide offline signal)
+  useEffect(() => {
+    if (!profile?.uid) return;
+    const uid = profile.uid;
+    void updateMyPresence(uid, true);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void updateMyPresence(uid, true);
+      }
+    }, 25_000);
+    const onVisChange = () => {
+      void updateMyPresence(uid, document.visibilityState === 'visible');
+    };
+    const onFocusOrOnline = () => {
+      void updateMyPresence(uid, true);
+    };
+    const onPageHide = () => {
+      void updateMyPresence(uid, false);
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onFocusOrOnline);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onFocusOrOnline);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [profile?.uid]);
 
   const refreshLeaderboards = useCallback(async () => {
     try {
@@ -187,10 +343,20 @@ export default function App() {
     };
   }, []);
 
-  // Suspend solo simulation loop while DuelArena overlay is active (0 wasted CPU, zero black screen!)
+  // Suspend solo simulation loop while DuelArena or blocking modals are open (saves mobile FPS & battery!)
+  const overlayBlocksCanvas =
+    inDuel ||
+    showShopModal ||
+    showGmPanel ||
+    showLeaderboard ||
+    showSocialModal ||
+    showEventModal ||
+    showTitleTiersModal ||
+    Boolean(inspectTarget) ||
+    Boolean(buyingQrisItem);
   useEffect(() => {
-    engineRef.current?.setSuspended(inDuel);
-  }, [inDuel]);
+    engineRef.current?.setSuspended(overlayBlocksCanvas);
+  }, [overlayBlocksCanvas]);
 
   const topClassic = useMemo(
     () => rankLeaderboard(cloudClassic, LEADERBOARD_LIMIT),
@@ -214,7 +380,32 @@ export default function App() {
     () => isSnowEventActive(eventsConfig, eventTickNow),
     [eventsConfig, eventTickNow]
   );
-  const hasActiveEvent = effectiveCoinRain.active || snowActive;
+  const soulActive = useMemo(
+    () => isSoulEventActive(eventsConfig, eventTickNow),
+    [eventsConfig, eventTickNow]
+  );
+  const effectiveSeasonal = useMemo(
+    () => getEffectiveSeasonalEvent(eventsConfig, eventTickNow),
+    [eventsConfig, eventTickNow]
+  );
+  const broadcastBannerText = useMemo(
+    () =>
+      isBroadcastBannerActive(eventsConfig, eventTickNow)
+        ? eventsConfig.broadcastBanner?.text ?? null
+        : null,
+    [eventsConfig, eventTickNow]
+  );
+  const hasActiveEvent =
+    effectiveCoinRain.active || snowActive || soulActive || effectiveSeasonal.active;
+  const activePickupTheme = effectiveSeasonal.active
+    ? effectiveSeasonal.theme
+    : snowActive
+      ? 'snow'
+      : 'none';
+  const activeTokenLabel =
+    effectiveSeasonal.active && effectiveSeasonal.theme !== 'snow'
+      ? effectiveSeasonal.tokenName
+      : 'Token Event';
 
   useEffect(() => {
     engineRef.current?.setSkin(profile?.equippedSkin ?? 'default');
@@ -223,9 +414,11 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setEventState({
       coinMultiplier: effectiveCoinRain.multiplier,
-      snowActive,
+      snowActive: snowActive || effectiveSeasonal.active,
+      soulActive,
+      seasonalTheme: activePickupTheme,
     });
-  }, [effectiveCoinRain.multiplier, snowActive]);
+  }, [effectiveCoinRain.multiplier, snowActive, soulActive, effectiveSeasonal.active, activePickupTheme]);
 
   // Auto-submit completed runs directly to Online Top 10 Leaderboard (no manual Save button!)
   useEffect(() => {
@@ -258,18 +451,45 @@ export default function App() {
     setAutoSaveStatus('saving');
 
     const submitAuto = async () => {
-      // Persist collected Coins, Snowflakes, and +1 Crystal on Kilat Puncak victory!
+      // Record activity timestamp to reset Legenda Rembulan decay timer
+      void touchLastPlayedAt(profile.uid);
+
+      // Persist collected Coins, Snowflakes / Seasonal Tokens, and +1 Crystal on Kilat Puncak victory!
       const crystalBonus = summary.mode === 'rush' && summary.outcome === 'victory' ? 1 : 0;
-      if (summary.coins > 0 || summary.snowflakes > 0 || crystalBonus > 0) {
+      const isCustomToken = effectiveSeasonal.active && effectiveSeasonal.theme !== 'snow';
+      if (
+        summary.coins > 0 ||
+        summary.snowflakes > 0 ||
+        summary.souls > 0 ||
+        crystalBonus > 0
+      ) {
         void addWalletCurrency(profile, {
           coins: summary.coins,
           crystals: crystalBonus,
-          snowflakes: summary.snowflakes,
+          snowflakes: isCustomToken ? 0 : summary.snowflakes,
+          souls: summary.souls,
+          eventTokens: isCustomToken ? summary.snowflakes : 0,
         }).then((nextWallet) => {
           if (!cancelled) {
             setProfile((prev) => (prev ? { ...prev, ...nextWallet } : prev));
           }
         });
+      }
+
+      // Record height toward active Guild Mission (if player is in a guild)
+      if (
+        profile.guildId &&
+        summary.height > 0 &&
+        eventsConfig.guildMission &&
+        isGuildMissionActive(eventsConfig, Date.now())
+      ) {
+        void recordGuildMissionClimb(
+          profile.guildId,
+          eventsConfig.guildMission,
+          profile.uid,
+          profile.username,
+          summary.height
+        );
       }
 
       const rank = getTitleRank(profile.trophies, profile.isGameMaster, profile.specialTitle);
@@ -343,7 +563,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [hud.runSummary, profile, refreshLeaderboards, topClassic, topRush]);
+  }, [hud.runSummary, profile, refreshLeaderboards, topClassic, topRush, eventsConfig, effectiveSeasonal]);
 
   // Close overlays via Escape
   useEffect(() => {
@@ -353,24 +573,45 @@ export default function App() {
       !showDuelLobby &&
       !showSocialModal &&
       !showShopModal &&
-      !showEventModal
+      !showEventModal &&
+      !showGmPanel &&
+      !showTitleTiersModal &&
+      !inspectTarget &&
+      !buyingQrisItem
     ) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         e.stopPropagation();
-        if (showAuthModal) setShowAuthModal(false);
+        if (buyingQrisItem) setBuyingQrisItem(null);
+        else if (inspectTarget) setInspectTarget(null);
+        else if (showAuthModal) setShowAuthModal(false);
+        else if (showGmPanel) setShowGmPanel(false);
+        else if (showTitleTiersModal) setShowTitleTiersModal(false);
         else if (showShopModal) setShowShopModal(false);
         else if (showEventModal) setShowEventModal(false);
-        else if (showSocialModal) setShowSocialModal(false);
-        else if (showLeaderboard) setShowLeaderboard(false);
+        else if (showSocialModal) {
+          setShowSocialModal(false);
+          setSocialFromDuelLobby(false);
+        } else if (showLeaderboard) setShowLeaderboard(false);
         else if (showDuelLobby) setShowDuelLobby(false);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [showLeaderboard, showAuthModal, showDuelLobby, showSocialModal, showShopModal, showEventModal]);
+  }, [
+    showLeaderboard,
+    showAuthModal,
+    showDuelLobby,
+    showSocialModal,
+    showShopModal,
+    showEventModal,
+    showGmPanel,
+    showTitleTiersModal,
+    inspectTarget,
+    buyingQrisItem,
+  ]);
 
   const handleStart = useCallback(() => {
     if (selectedMode === 'duel') {
@@ -430,11 +671,42 @@ export default function App() {
   }, []);
 
   const handleWalletUpdated = useCallback(
-    (wallet: { coins: number; crystals: number; snowflakes: number }) => {
+    (wallet: {
+      coins: number;
+      crystals: number;
+      snowflakes: number;
+      souls?: number;
+      eventTokens?: number;
+    }) => {
       setProfile((prev) => (prev ? { ...prev, ...wallet } : prev));
     },
     []
   );
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => {
+      setToastMsg((cur) => (cur === msg ? null : cur));
+    }, 3200);
+  }, []);
+
+  const handleClaimTopSeason = useCallback(async () => {
+    if (!profile || mySeasonClaims.length === 0) return;
+    const claim = mySeasonClaims[0];
+    try {
+      const patch = await claimSeasonReward(profile, claim);
+      setProfile((prev) => (prev ? { ...prev, ...patch } : prev));
+      showToast(
+        `Hadiah ${claim.seasonLabel} (#${claim.rank}): +${claim.trophies} Trofi, +${claim.coins} Koin, +${claim.crystals} Crystal!`
+      );
+    } catch {
+      showToast('Gagal mengklaim hadiah musim.');
+    }
+  }, [profile, mySeasonClaims, showToast]);
+
+  const handleTriggerLobbyEmote = useCallback((emoteId: EmoteId) => {
+    engineRef.current?.triggerEmote(emoteId);
+  }, []);
 
   const handleProfilePatched = useCallback((patch: Partial<PlayerProfile>) => {
     setProfile((prev) => (prev ? { ...prev, ...patch } : prev));
@@ -475,7 +747,9 @@ export default function App() {
         !showDuelLobby &&
         !showSocialModal &&
         !showShopModal &&
-        !showEventModal && (
+        !showEventModal &&
+        !showGmPanel &&
+        !showTitleTiersModal && (
           <TitleOverlay
             selectedMode={selectedMode}
             onSelectMode={setSelectedMode}
@@ -483,13 +757,41 @@ export default function App() {
             profile={profile}
             muted={hud.muted}
             hasActiveEvent={hasActiveEvent}
+            socialUnreadCount={friendUnreadTotal + guildUnreadCount}
+            broadcastBannerText={broadcastBannerText}
+            pendingClaimsCount={mySeasonClaims.length}
+            onClaimTopSeason={() => {
+              void handleClaimTopSeason();
+            }}
+            onOpenGmPanel={profile?.isGameMaster ? () => setShowGmPanel(true) : undefined}
+            onTriggerEmote={handleTriggerLobbyEmote}
+            onBuyEmote={(emote) =>
+              setBuyingQrisItem({
+                itemType: 'emote',
+                itemId: emote.id,
+                itemName: emote.name,
+                description: emote.description,
+                priceIdr: emote.priceIdr,
+                icon: emote.icon,
+              })
+            }
             onToggleMute={handleToggleMute}
             onStart={handleStart}
             onOpenLeaderboard={() => handleOpenLeaderboard(selectedMode === 'rush' ? 'rush' : 'classic')}
             onOpenAuth={() => setShowAuthModal(true)}
-            onOpenSocial={() => setShowSocialModal(true)}
+            onOpenOwnProfile={
+              profile
+                ? () => setInspectTarget({ uid: profile.uid, isSelf: true })
+                : undefined
+            }
+            onOpenSocial={() => {
+              setSocialInitialTab('friends');
+              setSocialFromDuelLobby(false);
+              setShowSocialModal(true);
+            }}
             onOpenShop={() => setShowShopModal(true)}
             onOpenEvent={() => setShowEventModal(true)}
+            onOpenTitleTiers={() => setShowTitleTiersModal(true)}
           />
         )}
 
@@ -545,6 +847,7 @@ export default function App() {
           classicEntries={topClassic}
           rushEntries={topRush}
           highlightId={highlightEntryId}
+          onInspectPlayer={(target) => setInspectTarget(target)}
           onClose={() => setShowLeaderboard(false)}
         />
       )}
@@ -556,11 +859,22 @@ export default function App() {
           onRequireLogin={() => {
             setShowAuthModal(true);
           }}
+          onOpenFriendChat={() => {
+            setSocialInitialTab('friends');
+            setSocialFromDuelLobby(true);
+            setShowSocialModal(true);
+          }}
           onEnterDuel={(room) => {
+            setShowSocialModal(false);
+            setSocialFromDuelLobby(false);
             setShowDuelLobby(false);
             setActiveDuelRoom(room);
           }}
-          onClose={() => setShowDuelLobby(false)}
+          onClose={() => {
+            setShowSocialModal(false);
+            setSocialFromDuelLobby(false);
+            setShowDuelLobby(false);
+          }}
         />
       )}
 
@@ -568,24 +882,48 @@ export default function App() {
       {!inDuel && showSocialModal && (
         <SocialModal
           profile={profile}
+          initialTab={socialInitialTab}
+          zIndexClass={socialFromDuelLobby ? 'z-[60]' : 'z-50'}
+          friendUnreadByPair={friendUnreadByPair}
+          friendUnreadCount={friendUnreadTotal}
+          guildUnreadCount={guildUnreadCount}
+          eventsConfig={eventsConfig}
+          onProfilePatched={handleProfilePatched}
           onGuildIdChanged={handleGuildIdChanged}
           onRequireLogin={() => {
             setShowAuthModal(true);
           }}
           onStartWarDuel={(room, ctx) => {
             setShowSocialModal(false);
+            setSocialFromDuelLobby(false);
             setActiveWarContext(ctx);
             setActiveDuelRoom(room);
           }}
-          onClose={() => setShowSocialModal(false)}
+          onInspectPlayer={(target) =>
+            setInspectTarget({ ...target, isSelf: Boolean(target.uid && target.uid === profile?.uid) })
+          }
+          onClose={() => {
+            setShowSocialModal(false);
+            setSocialFromDuelLobby(false);
+          }}
         />
       )}
 
-      {/* Shop Skin Modal */}
+      {/* Shop Skin, Gaya Nick & Emote Modal */}
       {!inDuel && showShopModal && (
         <ShopModal
           profile={profile}
+          customSkins={customSkins}
+          myQrisOrders={myQrisOrders}
+          tokenLabel={activeTokenLabel}
+          snowActive={snowActive}
+          seasonalActive={effectiveSeasonal.active && effectiveSeasonal.theme !== 'snow'}
           onProfilePatched={handleProfilePatched}
+          onBuyQrisItem={(item) => setBuyingQrisItem(item)}
+          onPreviewEmote={(emoteId) => {
+            setShowShopModal(false);
+            handleTriggerLobbyEmote(emoteId);
+          }}
           onRequireLogin={() => {
             setShowAuthModal(true);
           }}
@@ -602,6 +940,55 @@ export default function App() {
         />
       )}
 
+      {/* Exclusive GM Control Panel (6 Tabs) */}
+      {!inDuel && profile?.isGameMaster && (
+        <GmPanelModal
+          open={showGmPanel}
+          eventsConfig={eventsConfig}
+          customSkins={customSkins}
+          onClose={() => setShowGmPanel(false)}
+        />
+      )}
+
+      {/* Player Inspect / Own Profile Modal */}
+      {inspectTarget && (
+        <PlayerInspectModal
+          open={Boolean(inspectTarget)}
+          targetUid={inspectTarget.uid}
+          targetNinjaId={inspectTarget.ninjaId}
+          isSelf={Boolean(
+            inspectTarget.isSelf || (inspectTarget.uid && inspectTarget.uid === profile?.uid)
+          )}
+          onBioSaved={(bio) => handleProfilePatched({ bio })}
+          onOpenAccountSettings={() => {
+            setInspectTarget(null);
+            setShowAuthModal(true);
+          }}
+          onClose={() => setInspectTarget(null)}
+        />
+      )}
+
+      {/* Unified QRIS Purchase Modal (Emotes, Demon Skins, 3-Color Nick Styles) */}
+      {buyingQrisItem && (
+        <QrisPurchaseModal
+          item={buyingQrisItem}
+          profile={profile}
+          pendingOrders={myQrisOrders}
+          onClose={() => setBuyingQrisItem(null)}
+          onSubmitted={() => {
+            showToast('Permintaan QRIS terkirim! Tunggu persetujuan Game Master.');
+          }}
+        />
+      )}
+
+      {/* Title Tiers Modal (opened by clicking lobby TitleCrestBadge) */}
+      {!inDuel && showTitleTiersModal && (
+        <TitleTiersModal
+          profile={profile}
+          onClose={() => setShowTitleTiersModal(false)}
+        />
+      )}
+
       {/* Auth / Account Modal */}
       {!inDuel && showAuthModal && (
         <AuthModal
@@ -615,13 +1002,55 @@ export default function App() {
         />
       )}
 
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div
+          role="status"
+          className="fixed bottom-20 left-1/2 z-[90] -translate-x-1/2 rounded-lg border-2 border-[#ffd43b] bg-[#1a0f2b]/95 px-4 py-2 text-center text-xs font-bold text-[#fff3bf] shadow-xl"
+        >
+          {toastMsg}
+        </div>
+      )}
+
+      {/* Full-Screen Ban Notice (never blocks GM) */}
+      {banRecord && !profile?.isGameMaster && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#0d0614]/95 p-4">
+          <div className="pixel-panel flex w-full max-w-sm flex-col items-center gap-3 p-6 text-center">
+            <h2 className="font-pixel text-base text-[#ff6b6b]">AKUN DIBEKUKAN</h2>
+            <p className="text-xs font-semibold text-[#f8efd4]">
+              Alasan: {banRecord.reason}
+            </p>
+            <p className="text-[11px] text-[#cbb6e2]">
+              {banRecord.untilMs
+                ? `Hingga: ${new Date(banRecord.untilMs).toLocaleString('id-ID')}`
+                : 'Durasi: Permanen'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                void logoutAccount().then(() => {
+                  setProfile(null);
+                  setBanRecord(null);
+                });
+              }}
+              className="pixel-btn font-pixel mt-2 cursor-pointer bg-[#d93829] px-5 py-2.5 text-[10px] text-white"
+            >
+              KELUAR AKUN
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Duel Kembar Fullscreen Overlay — solo canvas remains alive underneath */}
       {inDuel && activeDuelRoom && profile && (
         <DuelArena
           room={activeDuelRoom}
           profile={profile}
           coinMultiplier={effectiveCoinRain.multiplier}
-          snowActive={snowActive}
+          snowActive={snowActive || effectiveSeasonal.active}
+          soulActive={soulActive}
+          seasonalTheme={activePickupTheme}
+          isGuildWar={Boolean(activeWarContext)}
           warLabel={activeWarContext?.warLabel}
           onTrophiesUpdated={handleTrophiesUpdated}
           onWalletUpdated={handleWalletUpdated}
@@ -631,7 +1060,11 @@ export default function App() {
             setActiveDuelRoom(null);
             setActiveWarContext(null);
             setShowDuelLobby(false);
-            if (wasWar) setShowSocialModal(true);
+            if (wasWar) {
+              setSocialInitialTab('war');
+              setSocialFromDuelLobby(false);
+              setShowSocialModal(true);
+            }
             engineRef.current?.goToTitle();
           }}
         />

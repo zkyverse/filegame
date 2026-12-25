@@ -13,6 +13,7 @@ import { OperationType, auth, db, googleProvider, handleFirestoreError } from '.
 import {
   SpecialTitleId,
   applyDuelTrophyDelta,
+  computeInactivityDecay,
   isGameMasterAccount,
   isValidSpecialTitle,
 } from '../game/ranks';
@@ -30,9 +31,20 @@ export interface PlayerProfile {
   coins: number;
   crystals: number;
   snowflakes: number;
+  eventTokens: number;
+  souls: number;
   ownedSkins: string[];
   equippedSkin: NinjaSkinId;
+  ownedEmotes: string[];
+  ownedNickStyles?: string[];
+  equippedNickStyle?: string;
+  bio?: string;
+  createdAtMs?: number | null;
   specialTitle?: SpecialTitleId | null;
+  lastPlayedAtMs?: number | null;
+  topBestRank?: number | null;
+  top10Count?: number;
+  lastSeasonLabel?: string | null;
 }
 
 const LOCAL_ID_EMAIL_MAP_KEY = 'kage_climb_id_email_map_v1';
@@ -155,6 +167,27 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
       }
     }
 
+    const lastPlayedAtMs =
+      typeof existingPublic.lastPlayedAtMs === 'number' && Number.isFinite(existingPublic.lastPlayedAtMs)
+        ? existingPublic.lastPlayedAtMs
+        : null;
+
+    // Apply automatic inactivity decay for Legenda Rembulan (600+ trophies, floored at 590)
+    let effectiveTrophies = trophies;
+    const decay = computeInactivityDecay(trophies, lastPlayedAtMs, Date.now());
+    if (decay.deducted > 0) {
+      effectiveTrophies = decay.newTrophies;
+      try {
+        await updateDoc(publicRef, {
+          trophies: effectiveTrophies,
+          lastPlayedAtMs: Date.now(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // non-fatal
+      }
+    }
+
     const coins = Number.isFinite(Number(existingPublic.coins))
       ? Math.max(0, Math.floor(Number(existingPublic.coins)))
       : 0;
@@ -164,9 +197,29 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
     const snowflakes = Number.isFinite(Number(existingPublic.snowflakes))
       ? Math.max(0, Math.floor(Number(existingPublic.snowflakes)))
       : 0;
+    const eventTokens = Number.isFinite(Number(existingPublic.eventTokens))
+      ? Math.max(0, Math.floor(Number(existingPublic.eventTokens)))
+      : 0;
+    const souls = Number.isFinite(Number(existingPublic.souls))
+      ? Math.max(0, Math.floor(Number(existingPublic.souls)))
+      : 0;
     const ownedSkins = Array.isArray(existingPublic.ownedSkins)
       ? (existingPublic.ownedSkins as string[]).filter((s) => typeof s === 'string')
       : ['default'];
+    const ownedEmotes = Array.isArray(existingPublic.ownedEmotes)
+      ? (existingPublic.ownedEmotes as string[]).filter((s) => typeof s === 'string')
+      : ['wave'];
+    const ownedNickStyles = Array.isArray(existingPublic.ownedNickStyles)
+      ? (existingPublic.ownedNickStyles as string[]).filter((s) => typeof s === 'string')
+      : ['default'];
+    const equippedNickStyle =
+      typeof existingPublic.equippedNickStyle === 'string' && existingPublic.equippedNickStyle
+        ? existingPublic.equippedNickStyle
+        : 'default';
+    const bio = typeof existingPublic.bio === 'string' ? existingPublic.bio : '';
+    const rawCreated = existingPublic.createdAt as { toMillis?: () => number } | undefined;
+    const createdAtMs =
+      rawCreated && typeof rawCreated.toMillis === 'function' ? rawCreated.toMillis() : null;
     const equippedSkin = (
       typeof existingPublic.equippedSkin === 'string' && existingPublic.equippedSkin
         ? existingPublic.equippedSkin
@@ -175,6 +228,15 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
     const specialTitle = isValidSpecialTitle(existingPublic.specialTitle)
       ? existingPublic.specialTitle
       : null;
+    const topBestRank =
+      typeof existingPublic.topBestRank === 'number' && existingPublic.topBestRank >= 1
+        ? Math.floor(existingPublic.topBestRank)
+        : null;
+    const top10Count = Number.isFinite(Number(existingPublic.top10Count))
+      ? Math.max(0, Math.floor(Number(existingPublic.top10Count)))
+      : 0;
+    const lastSeasonLabel =
+      typeof existingPublic.lastSeasonLabel === 'string' ? existingPublic.lastSeasonLabel : null;
 
     if (user.email) saveIdEmailAlias(usernameLower, user.email);
     return {
@@ -183,15 +245,26 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
       usernameLower,
       displayName: String(existingPublic.displayName || username),
       email: user.email || '',
-      trophies,
+      trophies: effectiveTrophies,
       isGameMaster: effectiveGM,
       guildId: typeof existingPublic.guildId === 'string' ? existingPublic.guildId : null,
       coins,
       crystals,
       snowflakes,
+      eventTokens,
+      souls,
       ownedSkins,
       equippedSkin,
+      ownedEmotes,
+      ownedNickStyles,
+      equippedNickStyle,
+      bio,
+      createdAtMs,
       specialTitle,
+      lastPlayedAtMs: decay.deducted > 0 ? Date.now() : lastPlayedAtMs,
+      topBestRank,
+      top10Count,
+      lastSeasonLabel,
     };
   }
 
@@ -244,9 +317,16 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
           coins: Number(d.coins || 0),
           crystals: Number(d.crystals || 0),
           snowflakes: Number(d.snowflakes || 0),
+          eventTokens: Number(d.eventTokens || 0),
+          souls: Number(d.souls || 0),
           ownedSkins: Array.isArray(d.ownedSkins) ? (d.ownedSkins as string[]) : ['default'],
+          ownedEmotes: Array.isArray(d.ownedEmotes) ? (d.ownedEmotes as string[]) : ['wave'],
           equippedSkin: (typeof d.equippedSkin === 'string' ? d.equippedSkin : 'default') as NinjaSkinId,
           specialTitle: isValidSpecialTitle(d.specialTitle) ? d.specialTitle : null,
+          lastPlayedAtMs: typeof d.lastPlayedAtMs === 'number' ? d.lastPlayedAtMs : null,
+          topBestRank: typeof d.topBestRank === 'number' ? d.topBestRank : null,
+          top10Count: Number(d.top10Count || 0),
+          lastSeasonLabel: typeof d.lastSeasonLabel === 'string' ? d.lastSeasonLabel : null,
         };
       }
     } catch {
@@ -268,9 +348,20 @@ export async function ensureUserProfile(user: User, preferredUsername?: string):
     coins: 0,
     crystals: 0,
     snowflakes: 0,
+    eventTokens: 0,
+    souls: 0,
     ownedSkins: ['default'],
+    ownedEmotes: ['wave'],
+    ownedNickStyles: ['default'],
+    equippedNickStyle: 'default',
+    bio: '',
+    createdAtMs: Date.now(),
     equippedSkin: 'default',
     specialTitle: null,
+    lastPlayedAtMs: Date.now(),
+    topBestRank: null,
+    top10Count: 0,
+    lastSeasonLabel: null,
   };
 }
 
@@ -385,9 +476,20 @@ export async function registerWithNinjaId(
       coins: 0,
       crystals: 0,
       snowflakes: 0,
+      eventTokens: 0,
+      souls: 0,
       ownedSkins: ['default'],
+      ownedEmotes: ['wave'],
+      ownedNickStyles: ['default'],
+      equippedNickStyle: 'default',
+      bio: '',
+      createdAtMs: Date.now(),
       equippedSkin: 'default',
       specialTitle: null,
+      lastPlayedAtMs: Date.now(),
+      topBestRank: null,
+      top10Count: 0,
+      lastSeasonLabel: null,
     };
   } finally {
     explicitAuthInProgress = false;
@@ -452,10 +554,13 @@ export async function changeUsername(
 
   if (newLower !== currentProfile.usernameLower) {
     const newNameRef = doc(db, 'usernames', newLower);
+    const oldNameRef = doc(db, 'usernames', currentProfile.usernameLower);
     let exists = false;
+    let ownsOld = false;
     try {
-      const snap = await getDoc(newNameRef);
-      exists = snap.exists() && snap.data()?.uid !== currentProfile.uid;
+      const [newSnap, oldSnap] = await Promise.all([getDoc(newNameRef), getDoc(oldNameRef)]);
+      exists = newSnap.exists() && newSnap.data()?.uid !== currentProfile.uid;
+      ownsOld = oldSnap.exists() && oldSnap.data()?.uid === currentProfile.uid;
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, newNameRef.path);
     }
@@ -464,6 +569,9 @@ export async function changeUsername(
     }
 
     const batch = writeBatch(db);
+    if (ownsOld) {
+      batch.delete(oldNameRef);
+    }
     batch.set(newNameRef, {
       uid: currentProfile.uid,
       username: newUsername,
@@ -572,12 +680,33 @@ export async function awardDuelTrophies(
   try {
     await updateDoc(publicRef, {
       trophies: nextTrophies,
+      lastPlayedAtMs: Date.now(),
       updatedAt: serverTimestamp(),
     });
   } catch {
     // Non-fatal UI fallback
   }
   return nextTrophies;
+}
+
+export async function touchLastPlayedAt(uid: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid, 'public', 'profile'), {
+      lastPlayedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal offline tolerance
+  }
+}
+
+export async function updateProfileBio(uid: string, rawBio: string): Promise<string> {
+  const bio = rawBio.trim().slice(0, 140);
+  await updateDoc(doc(db, 'users', uid, 'public', 'profile'), {
+    bio,
+    updatedAt: serverTimestamp(),
+  });
+  return bio;
 }
 
 export async function logoutAccount(): Promise<void> {

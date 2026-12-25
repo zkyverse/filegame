@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { GlobalEventsConfig } from '../game/events';
 import { GuildRole } from '../game/guild';
 import { PlayerProfile } from '../services/authService';
 import { DuelRoomData } from '../services/gameCloudService';
@@ -16,22 +17,42 @@ export type SocialTabId = 'friends' | 'guild' | 'war';
 
 interface SocialModalProps {
   profile: PlayerProfile | null;
+  eventsConfig?: GlobalEventsConfig;
+  initialTab?: SocialTabId;
+  zIndexClass?: string;
+  friendUnreadByPair?: Record<string, number>;
+  friendUnreadCount?: number;
+  guildUnreadCount?: number;
+  onProfilePatched?: (patch: Partial<PlayerProfile>) => void;
   onGuildIdChanged: (guildId: string | null) => void;
   onRequireLogin: () => void;
   onStartWarDuel: (room: DuelRoomData, context: ActiveWarDuelContext) => void;
+  onInspectPlayer?: (target: { uid?: string; ninjaId?: string }) => void;
   onClose: () => void;
 }
 
 export const SocialModal: React.FC<SocialModalProps> = ({
   profile,
+  eventsConfig,
+  initialTab = 'friends',
+  zIndexClass = 'z-50',
+  friendUnreadByPair = {},
+  friendUnreadCount = 0,
+  guildUnreadCount = 0,
+  onProfilePatched,
   onGuildIdChanged,
   onRequireLogin,
   onStartWarDuel,
+  onInspectPlayer,
   onClose,
 }) => {
-  const [tab, setTab] = useState<SocialTabId>('friends');
+  const [tab, setTab] = useState<SocialTabId>(initialTab);
   const [myGuild, setMyGuild] = useState<GuildData | null>(null);
   const [members, setMembers] = useState<GuildMemberItem[]>([]);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     const guildId = profile?.guildId;
@@ -59,7 +80,7 @@ export const SocialModal: React.FC<SocialModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d0816]/85 p-3 sm:p-4"
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-[#0d0816]/85 p-3 sm:p-4`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="social-modal-title"
@@ -101,20 +122,30 @@ export const SocialModal: React.FC<SocialModalProps> = ({
               <button
                 type="button"
                 onClick={() => setTab('friends')}
-                className={`cursor-pointer py-2 text-[11px] sm:text-xs font-bold ${
+                className={`relative cursor-pointer py-2 text-[11px] sm:text-xs font-bold ${
                   tab === 'friends' ? 'bg-[#d93829] text-white' : 'text-[#cbb9d9] hover:text-white'
                 }`}
               >
-                Teman
+                <span>Teman</span>
+                {friendUnreadCount > 0 && (
+                  <span className="ml-1 inline-flex min-w-[16px] items-center justify-center rounded-full bg-[#ffd43b] px-1 text-[9px] font-extrabold text-[#1a0b24]">
+                    {friendUnreadCount > 9 ? '9+' : friendUnreadCount}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
                 onClick={() => setTab('guild')}
-                className={`cursor-pointer py-2 text-[11px] sm:text-xs font-bold ${
+                className={`relative cursor-pointer py-2 text-[11px] sm:text-xs font-bold ${
                   tab === 'guild' ? 'bg-[#d93829] text-white' : 'text-[#cbb9d9] hover:text-white'
                 }`}
               >
-                Guild
+                <span>Guild</span>
+                {guildUnreadCount > 0 && (
+                  <span className="ml-1 inline-flex min-w-[16px] items-center justify-center rounded-full bg-[#ffd43b] px-1 text-[9px] font-extrabold text-[#1a0b24]">
+                    {guildUnreadCount > 9 ? '9+' : guildUnreadCount}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -128,13 +159,22 @@ export const SocialModal: React.FC<SocialModalProps> = ({
             </div>
 
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {tab === 'friends' && <FriendsTab profile={profile} />}
+              {tab === 'friends' && (
+                <FriendsTab
+                  profile={profile}
+                  unreadByPair={friendUnreadByPair}
+                  onInspectPlayer={onInspectPlayer}
+                />
+              )}
               {tab === 'guild' && (
                 <GuildTab
                   profile={profile}
                   myGuild={myGuild}
                   members={members}
+                  eventsConfig={eventsConfig}
+                  onProfilePatched={onProfilePatched}
                   onGuildChanged={(guildId) => onGuildIdChanged(guildId)}
+                  onInspectPlayer={onInspectPlayer}
                 />
               )}
               {tab === 'war' && (

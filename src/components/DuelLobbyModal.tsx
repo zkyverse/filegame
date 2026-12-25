@@ -13,6 +13,7 @@ import {
 interface DuelLobbyModalProps {
   profile: PlayerProfile | null;
   onRequireLogin: () => void;
+  onOpenFriendChat: () => void;
   onEnterDuel: (room: DuelRoomData) => void;
   onClose: () => void;
 }
@@ -20,6 +21,7 @@ interface DuelLobbyModalProps {
 export const DuelLobbyModal: React.FC<DuelLobbyModalProps> = ({
   profile,
   onRequireLogin,
+  onOpenFriendChat,
   onEnterDuel,
   onClose,
 }) => {
@@ -51,7 +53,11 @@ export const DuelLobbyModal: React.FC<DuelLobbyModalProps> = ({
     setErrorMsg('');
     setBusy(true);
     try {
-      const { room, joinedExisting } = await findOrCreateQuickDuel(profile.uid, profile.username);
+      const { room, joinedExisting } = await findOrCreateQuickDuel(
+        profile.uid,
+        profile.username,
+        profile.equippedSkin ?? 'default'
+      );
       if (joinedExisting || room.status === 'countdown' || room.status === 'playing') {
         onEnterDuel(room);
       } else {
@@ -72,7 +78,12 @@ export const DuelLobbyModal: React.FC<DuelLobbyModalProps> = ({
     setErrorMsg('');
     setBusy(true);
     try {
-      const room = await createDuelRoom(profile.uid, profile.username, false);
+      const room = await createDuelRoom(
+        profile.uid,
+        profile.username,
+        false,
+        profile.equippedSkin ?? 'default'
+      );
       setWaitingRoom(room);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat room.');
@@ -94,7 +105,12 @@ export const DuelLobbyModal: React.FC<DuelLobbyModalProps> = ({
     setErrorMsg('');
     setBusy(true);
     try {
-      const room = await joinDuelRoomByCode(joinCode, profile.uid, profile.username);
+      const room = await joinDuelRoomByCode(
+        joinCode,
+        profile.uid,
+        profile.username,
+        profile.equippedSkin ?? 'default'
+      );
       onEnterDuel(room);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal masuk ke room.');
@@ -174,13 +190,22 @@ export const DuelLobbyModal: React.FC<DuelLobbyModalProps> = ({
                 {waitingRoom.roomId}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={handleCopyCode}
-              className="pixel-btn cursor-pointer bg-[#2a213d] px-4 py-2 text-xs font-bold text-[#ffe066]"
-            >
-              {copied ? 'Kode disalin!' : 'Salin Kode Room'}
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyCode}
+                className="pixel-btn cursor-pointer bg-[#2a213d] px-4 py-2 text-xs font-bold text-[#ffe066]"
+              >
+                {copied ? 'Kode disalin!' : 'Salin Kode Room'}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenFriendChat}
+                className="pixel-btn cursor-pointer bg-[#2e1e47] px-4 py-2 text-xs font-bold text-[#e5dbff]"
+              >
+                Chat Teman
+              </button>
+            </div>
             <button
               type="button"
               onClick={handleCancelWaiting}
@@ -232,6 +257,14 @@ export const DuelLobbyModal: React.FC<DuelLobbyModalProps> = ({
                 GABUNG
               </button>
             </form>
+
+            <button
+              type="button"
+              onClick={onOpenFriendChat}
+              className="pixel-btn font-pixel w-full cursor-pointer bg-[#2e1e47] py-2.5 text-[10px] text-[#e5dbff]"
+            >
+              CHAT TEMAN (KIRIM / MINTA KODE)
+            </button>
 
             {errorMsg && <p className="text-xs font-semibold text-[#ff8787]">{errorMsg}</p>}
           </div>

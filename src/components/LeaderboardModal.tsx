@@ -1,35 +1,57 @@
 import React, { useState } from 'react';
+import { SpecialTitleId, TITLE_TIERS } from '../game/ranks';
 import {
   LeaderboardEntry,
   RushLeaderboardEntry,
   formatRaceTime,
 } from '../game/types';
+import { StyledNickname } from './StyledNickname';
+import { TitleCrestBadge } from './TitleCrestBadge';
 
 export type LeaderboardTab = 'rush' | 'classic';
 
-function renderPlayerTitle(entry: { title?: string; isGameMaster?: boolean }) {
+function resolveTitleProps(entry: {
+  title?: string;
+  trophies?: number;
+  specialTitle?: SpecialTitleId | null;
+  isGameMaster?: boolean;
+}): { trophies: number; isGameMaster: boolean; specialTitle: SpecialTitleId | null } {
   const isGM = Boolean(entry.isGameMaster || entry.title === 'Game Master');
-  const label = entry.title?.trim() || (isGM ? 'Game Master' : 'Pemula Bayangan');
-
   if (isGM) {
-    return (
-      <div className="text-[11px] font-bold tracking-wide text-[#ffd43b] drop-shadow-[0_0_6px_rgba(255,212,59,0.55)]">
-        {label}
-      </div>
-    );
+    return { trophies: entry.trophies ?? 0, isGameMaster: true, specialTitle: null };
   }
+  if (entry.specialTitle) {
+    return { trophies: entry.trophies ?? 0, isGameMaster: false, specialTitle: entry.specialTitle };
+  }
+  const label = entry.title?.trim();
+  if (label === 'CEO') return { trophies: entry.trophies ?? 0, isGameMaster: false, specialTitle: 'ceo' };
+  if (label === 'Chairman') return { trophies: entry.trophies ?? 0, isGameMaster: false, specialTitle: 'chairman' };
+  if (label === 'V.I.P') return { trophies: entry.trophies ?? 0, isGameMaster: false, specialTitle: 'vip' };
+  if (typeof entry.trophies === 'number') {
+    return { trophies: entry.trophies, isGameMaster: false, specialTitle: null };
+  }
+  const matchedTier = TITLE_TIERS.find((t) => t.label === label);
+  return { trophies: matchedTier ? matchedTier.minTrophies : 0, isGameMaster: false, specialTitle: null };
+}
 
-  let colorClass = 'text-[#a795b8]';
-  if (label === 'CEO') colorClass = 'text-[#ff6b6b] font-bold drop-shadow-[0_0_5px_rgba(240,62,62,0.5)]';
-  else if (label === 'Chairman') colorClass = 'text-[#74c0fc] font-bold drop-shadow-[0_0_5px_rgba(51,154,240,0.45)]';
-  else if (label === 'V.I.P') colorClass = 'text-[#63e6be] font-bold drop-shadow-[0_0_5px_rgba(32,201,151,0.45)]';
-  else if (label === 'Shogun Puncak') colorClass = 'text-[#ffc078] font-semibold';
-  else if (label === 'Legenda Rembulan') colorClass = 'text-[#c4b5fd] font-semibold';
-  else if (label === 'Master Dahan') colorClass = 'text-[#ff8787] font-semibold';
-  else if (label === 'Ninja Kilat') colorClass = 'text-[#74c0fc]';
-  else if (label === 'Pendaki Bambu') colorClass = 'text-[#8ce99a]';
-
-  return <div className={`text-[11px] ${colorClass}`}>{label}</div>;
+function renderPlayerTitle(entry: {
+  title?: string;
+  trophies?: number;
+  specialTitle?: SpecialTitleId | null;
+  isGameMaster?: boolean;
+}) {
+  const resolved = resolveTitleProps(entry);
+  return (
+    <div className="mt-1 origin-left scale-[0.86]">
+      <TitleCrestBadge
+        trophies={resolved.trophies}
+        isGameMaster={resolved.isGameMaster}
+        specialTitle={resolved.specialTitle}
+        compact
+        showTrophies={false}
+      />
+    </div>
+  );
 }
 
 interface LeaderboardModalProps {
@@ -37,6 +59,7 @@ interface LeaderboardModalProps {
   classicEntries: LeaderboardEntry[];
   rushEntries: RushLeaderboardEntry[];
   highlightId?: string | null;
+  onInspectPlayer?: (target: { uid?: string; ninjaId?: string }) => void;
   onClose: () => void;
 }
 
@@ -45,6 +68,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   classicEntries,
   rushEntries,
   highlightId = null,
+  onInspectPlayer,
   onClose,
 }) => {
   const [tab, setTab] = useState<LeaderboardTab>(initialTab);
@@ -118,31 +142,70 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {rushEntries.map((entry, idx) => (
-                    <tr
-                      key={entry.id}
-                      className={`border-b border-[#2e2038] ${
-                        highlightId === entry.id ? 'bg-[#5c222e]/65' : idx % 2 === 0 ? 'bg-[#1e152c]/50' : ''
-                      }`}
-                    >
-                      <td
-                        className={`font-pixel tabular-nums py-2.5 pr-2 text-[11px] ${
-                          idx === 0 ? 'text-[#ffd43b]' : idx === 1 ? 'text-[#e2e8f0]' : idx === 2 ? 'text-[#f09d51]' : 'text-[#cbb9d9]'
+                  {rushEntries.slice(0, 20).map((entry, idx) => (
+                    <React.Fragment key={entry.id}>
+                      {idx === 10 && (
+                        <tr className="border-y border-[#ffd43b]/40 bg-[#2c1c12]/70">
+                          <td
+                            colSpan={4}
+                            className="py-1.5 text-center text-[9px] font-bold uppercase tracking-wider text-[#ffe066]"
+                          >
+                            ▲ Top 10 dapat hadiah musim · #11–20 non-hadiah ▼
+                          </td>
+                        </tr>
+                      )}
+                      <tr
+                        className={`border-b border-[#2e2038] ${
+                          highlightId === entry.id
+                            ? 'bg-[#5c222e]/65'
+                            : idx % 2 === 0
+                              ? 'bg-[#1e152c]/50'
+                              : ''
                         }`}
                       >
-                        {idx + 1}
-                      </td>
-                      <td className="py-2.5 pr-2">
-                        <div className="font-semibold text-[#fff9e6]">{entry.name}</div>
-                        {renderPlayerTitle(entry)}
-                      </td>
-                      <td className="font-pixel tabular-nums py-2.5 pr-2 text-right text-[11px] text-[#8ce99a]">
-                        {formatRaceTime(entry.timeMs)}
-                      </td>
-                      <td className="tabular-nums py-2.5 pl-2 text-right text-[#ff922b]">
-                        {entry.bestCombo}
-                      </td>
-                    </tr>
+                        <td
+                          className={`font-pixel tabular-nums py-2.5 pr-2 text-[11px] ${
+                            idx === 0
+                              ? 'text-[#ffd43b]'
+                              : idx === 1
+                                ? 'text-[#e2e8f0]'
+                                : idx === 2
+                                  ? 'text-[#f09d51]'
+                                  : idx < 10
+                                    ? 'text-[#cbb9d9]'
+                                    : 'text-[#7c6a92]'
+                          }`}
+                        >
+                          {idx + 1}
+                        </td>
+                        <td className="py-2.5 pr-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onInspectPlayer?.({ uid: entry.uid, ninjaId: entry.name })
+                            }
+                            className="cursor-pointer text-left font-semibold text-[#fff9e6] underline decoration-[#ffd43b]/40 underline-offset-2 hover:text-[#ffd43b]"
+                          >
+                            <StyledNickname
+                              name={entry.name}
+                              nickStyleId={entry.nickStyle}
+                              isGameMaster={Boolean(
+                                entry.isGameMaster || entry.title === 'Game Master'
+                              )}
+                              className="font-semibold"
+                              wingClassName="h-3 w-3.5"
+                            />
+                          </button>
+                          {renderPlayerTitle(entry)}
+                        </td>
+                        <td className="font-pixel tabular-nums py-2.5 pr-2 text-right text-[11px] text-[#8ce99a]">
+                          {formatRaceTime(entry.timeMs)}
+                        </td>
+                        <td className="tabular-nums py-2.5 pl-2 text-right text-[#ff922b]">
+                          {entry.bestCombo}
+                        </td>
+                      </tr>
+                    </React.Fragment>
                   ))}
                 </tbody>
               </table>
@@ -154,7 +217,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
               Belum ada rekor Bayangan Tanpa Batas.
             </p>
             <p className="max-w-xs text-xs text-[#cbb9d9]">
-              Mainkan mode endless — skor terbaik otomatis masuk 10 teratas online!
+              Mainkan mode endless — skor terbaik otomatis masuk 20 teratas online (Top 10 dapat hadiah musim)!
             </p>
           </div>
         ) : (
@@ -169,31 +232,70 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {classicEntries.map((entry, idx) => (
-                  <tr
-                    key={entry.id}
-                    className={`border-b border-[#2e2038] ${
-                      highlightId === entry.id ? 'bg-[#5c222e]/65' : idx % 2 === 0 ? 'bg-[#1e152c]/50' : ''
-                    }`}
-                  >
-                    <td
-                      className={`font-pixel tabular-nums py-2.5 pr-2 text-[11px] ${
-                        idx === 0 ? 'text-[#ffd43b]' : idx === 1 ? 'text-[#e2e8f0]' : idx === 2 ? 'text-[#f09d51]' : 'text-[#cbb9d9]'
+                {classicEntries.slice(0, 20).map((entry, idx) => (
+                  <React.Fragment key={entry.id}>
+                    {idx === 10 && (
+                      <tr className="border-y border-[#ffd43b]/40 bg-[#2c1c12]/70">
+                        <td
+                          colSpan={4}
+                          className="py-1.5 text-center text-[9px] font-bold uppercase tracking-wider text-[#ffe066]"
+                        >
+                          ▲ Top 10 dapat hadiah musim · #11–20 non-hadiah ▼
+                        </td>
+                      </tr>
+                    )}
+                    <tr
+                      className={`border-b border-[#2e2038] ${
+                        highlightId === entry.id
+                          ? 'bg-[#5c222e]/65'
+                          : idx % 2 === 0
+                            ? 'bg-[#1e152c]/50'
+                            : ''
                       }`}
                     >
-                      {idx + 1}
-                    </td>
-                    <td className="py-2.5 pr-2">
-                      <div className="font-semibold text-[#fff9e6]">{entry.name}</div>
-                      {renderPlayerTitle(entry)}
-                    </td>
-                    <td className="font-pixel tabular-nums py-2.5 pr-2 text-right text-[11px] text-[#ffe066]">
-                      {entry.score}
-                    </td>
-                    <td className="tabular-nums py-2.5 pl-2 text-right text-[#ff922b]">
-                      {entry.bestCombo}
-                    </td>
-                  </tr>
+                      <td
+                        className={`font-pixel tabular-nums py-2.5 pr-2 text-[11px] ${
+                          idx === 0
+                            ? 'text-[#ffd43b]'
+                            : idx === 1
+                              ? 'text-[#e2e8f0]'
+                              : idx === 2
+                                ? 'text-[#f09d51]'
+                                : idx < 10
+                                  ? 'text-[#cbb9d9]'
+                                  : 'text-[#7c6a92]'
+                        }`}
+                      >
+                        {idx + 1}
+                      </td>
+                      <td className="py-2.5 pr-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onInspectPlayer?.({ uid: entry.uid, ninjaId: entry.name })
+                          }
+                          className="cursor-pointer text-left font-semibold text-[#fff9e6] underline decoration-[#ffd43b]/40 underline-offset-2 hover:text-[#ffd43b]"
+                        >
+                          <StyledNickname
+                            name={entry.name}
+                            nickStyleId={entry.nickStyle}
+                            isGameMaster={Boolean(
+                              entry.isGameMaster || entry.title === 'Game Master'
+                            )}
+                            className="font-semibold"
+                            wingClassName="h-3 w-3.5"
+                          />
+                        </button>
+                        {renderPlayerTitle(entry)}
+                      </td>
+                      <td className="font-pixel tabular-nums py-2.5 pr-2 text-right text-[11px] text-[#ffe066]">
+                        {entry.score}
+                      </td>
+                      <td className="tabular-nums py-2.5 pl-2 text-right text-[#ff922b]">
+                        {entry.bestCombo}
+                      </td>
+                    </tr>
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>
@@ -201,11 +303,13 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
         )}
 
         <div className="flex items-center justify-between gap-3 border-t-2 border-[#3b242e] pt-3">
-          <span className="text-xs text-[#9c8ab0]">
-            Rekor terbaik unik tiap ninja
+          <span className="text-[11px] text-[#9c8ab0]">
+            Top 10 dapat hadiah mingguan
           </span>
           <span className="text-xs tabular-nums text-[#d4a359]">
-            {tab === 'rush' ? `${rushEntries.slice(0, 10).length} / 10` : `${classicEntries.slice(0, 10).length} / 10`}
+            {tab === 'rush'
+              ? `${rushEntries.slice(0, 20).length} / 20`
+              : `${classicEntries.slice(0, 20).length} / 20`}
           </span>
         </div>
       </div>

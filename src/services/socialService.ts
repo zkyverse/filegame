@@ -17,6 +17,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { GuildMissionConfig } from '../game/events';
 import {
   GUILD_MAX_MEMBERS,
   GUILD_WAR_LOSS_EXP,
@@ -24,13 +25,21 @@ import {
   GUILD_WAR_WIN_EXP,
   GuildRole,
   GuildWarRoundSlot,
+  HELP_REQUEST_COOLDOWN_MS,
+  HELP_REQUEST_LIMITS,
+  HelpRequestCurrency,
   MAX_CHAT_MESSAGES,
+  PresenceEntry,
   computeGuildWarScore,
+  countUnreadMessages,
   createEmptyWarRounds,
-  formatGuildTag,
+  generateDeterministicGuildTag,
+  generateRandomGuildTag,
   getGuildLevelInfo,
+  isValidRandomGuildTag,
   makeFriendPairId,
 } from '../game/guild';
+import { SpecialTitleId, isValidSpecialTitle } from '../game/ranks';
 import { PlayerProfile } from './authService';
 import { DUEL_SUMMIT_HEIGHT, DuelRoomData } from './gameCloudService';
 
@@ -57,6 +66,10 @@ export interface ChatMessageItem {
   senderUid: string;
   senderName: string;
   senderRole?: GuildRole;
+  senderTrophies?: number;
+  senderIsGameMaster?: boolean;
+  senderSpecialTitle?: SpecialTitleId | null;
+  senderNickStyle?: string | null;
   text: string;
   createdAtMs: number;
 }
@@ -85,6 +98,9 @@ export interface GuildMemberItem {
   role: GuildRole;
   trophies: number;
   isGameMaster: boolean;
+  specialTitle?: SpecialTitleId | null;
+  nickStyle?: string | null;
+  donationCount?: number;
 }
 
 export interface GuildWarData {
@@ -141,9 +157,26 @@ export async function sendFriendRequestByNinjaId(
   }
 
   const pairId = makeFriendPairId(me.uid, targetUid);
-  const existingFriend = await getDoc(doc(db, 'friendships', pairId));
-  if (existingFriend.exists()) {
-    throw new Error(`${targetName} sudah menjadi temanmu.`);
+  try {
+    const existingFriend = await getDoc(doc(db, 'friendships', pairId));
+    if (existingFriend.exists()) {
+      throw new Error(`${targetName} sudah menjadi temanmu.`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('sudah menjadi temanmu')) {
+      throw err;
+    }
+    // If pair doc doesn't exist or rules check rejects null get, verify via array-contains list
+    const myFriendsSnap = await getDocs(
+      query(collection(db, 'friendships'), where('uids', 'array-contains', me.uid), limit(50))
+    );
+    const alreadyFriend = myFriendsSnap.docs.some((d) => {
+      const uids = d.data().uids;
+      return Array.isArray(uids) && uids.includes(targetUid);
+    });
+    if (alreadyFriend) {
+      throw new Error(`${targetName} sudah menjadi temanmu.`);
+    }
   }
 
   const reqId = `${me.uid}_${targetUid}`;
@@ -158,6 +191,185 @@ export async function sendFriendRequestByNinjaId(
     updatedAt: serverTimestamp(),
   });
   return targetName;
+}
+
+// ============================================================
+// PRESENCE HEARTBEATS (ONLINE / LAST SEEN & PLAYER COUNTS)
+// ============================================================
+
+export async function updateMyPresence(uid: string, isOnline = true): Promise<void> {
+  if (!uid) return;
+  try {
+    await setDoc(doc(db, 'presence', uid), {
+      uid,
+      lastSeenAtMs: Date.now(),
+      isOnline,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if offline or transiently unavailable
+  }
+}
+
+export function subscribePresenceMap(
+  cb: (map: Record<string, PresenceEntry>, totalPlayers: number) => void
+): () => void {
+  const q = query(collection(db, 'presence'), limit(500));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const map: Record<string, PresenceEntry> = {};
+      for (const d of snap.docs) {
+        const data = d.data({ serverTimestamps: 'estimate' });
+        const serverMs =
+          data.updatedAt &&
+          typeof data.updatedAt === 'object' &&
+          'toMillis' in data.updatedAt &&
+          typeof (data.updatedAt as { toMillis?: unknown }).toMillis === 'function'
+            ? (data.updatedAt as { toMillis: () => number }).toMillis()
+            : 0;
+        const clientMs = Number(data.lastSeenAtMs || 0);
+        // Prefer authoritative server timestamp when present so phone clock skew never marks online players offline
+        const ms = serverMs > 0 ? serverMs : clientMs;
+        if (Number.isFinite(ms) && ms > 0) {
+          map[d.id] = {
+            lastSeenAtMs: ms,
+            isOnline: typeof data.isOnline === 'boolean' ? data.isOnline : undefined,
+          };
+        }
+      }
+      cb(map, snap.size);
+    },
+    () => cb({}, 0)
+  );
+}
+
+// Local last-read timestamps for unread chat notification badges
+const CHAT_LAST_READ_KEY_PREFIX = 'kage_climb_chat_read_';
+
+export function getChatLastReadMs(myUid: string, channelKey: string): number {
+  if (typeof window === 'undefined' || !myUid) return 0;
+  try {
+    const raw = window.localStorage.getItem(`${CHAT_LAST_READ_KEY_PREFIX}${myUid}_${channelKey}`);
+    const val = Number(raw || 0);
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function markChatReadNow(myUid: string, channelKey: string, atMs: number = Date.now()): void {
+  if (typeof window === 'undefined' || !myUid) return;
+  try {
+    window.localStorage.setItem(
+      `${CHAT_LAST_READ_KEY_PREFIX}${myUid}_${channelKey}`,
+      String(Math.max(Date.now(), atMs))
+    );
+    window.dispatchEvent(new CustomEvent('kage:chat-read'));
+  } catch {
+    // ignore storage limits
+  }
+}
+
+export function subscribeFriendUnreadCount(
+  myUid: string,
+  friendPairIds: string[],
+  cb: (unreadTotal: number, unreadByPair: Record<string, number>) => void
+): () => void {
+  if (!myUid || friendPairIds.length === 0) {
+    cb(0, {});
+    return () => {};
+  }
+  const latestMsgsByPair = new Map<string, Array<{ senderUid: string; createdAtMs: number }>>();
+  const recompute = () => {
+    const byPair: Record<string, number> = {};
+    let total = 0;
+    for (const pairId of friendPairIds) {
+      const msgs = latestMsgsByPair.get(pairId) || [];
+      const lastRead = getChatLastReadMs(myUid, `dm_${pairId}`);
+      const c = countUnreadMessages(msgs, myUid, lastRead);
+      if (c > 0) {
+        byPair[pairId] = c;
+        total += c;
+      }
+    }
+    cb(total, byPair);
+  };
+
+  const unsubs = friendPairIds.slice(0, 15).map((pairId) => {
+    const q = query(
+      collection(db, 'friend_chats', pairId, 'messages'),
+      orderBy('createdAt', 'desc'),
+      limit(15)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        latestMsgsByPair.set(
+          pairId,
+          snap.docs.map((d) => {
+            const data = d.data({ serverTimestamps: 'estimate' });
+            return {
+              senderUid: String(data.senderUid || ''),
+              createdAtMs:
+                data.createdAt?.toMillis?.() ?? Number(data.createdAtMs || 0),
+            };
+          })
+        );
+        recompute();
+      },
+      () => undefined
+    );
+  });
+
+  const onReadEvent = () => recompute();
+  window.addEventListener('kage:chat-read', onReadEvent);
+
+  return () => {
+    unsubs.forEach((u) => u());
+    window.removeEventListener('kage:chat-read', onReadEvent);
+  };
+}
+
+export function subscribeGuildUnreadCount(
+  myUid: string,
+  guildId: string | null | undefined,
+  cb: (unreadCount: number) => void
+): () => void {
+  if (!myUid || !guildId) {
+    cb(0);
+    return () => {};
+  }
+  let latest: Array<{ senderUid: string; createdAtMs: number }> = [];
+  const recompute = () => {
+    const lastRead = getChatLastReadMs(myUid, `guild_${guildId}`);
+    cb(countUnreadMessages(latest, myUid, lastRead));
+  };
+  const q = query(
+    collection(db, 'guilds', guildId, 'messages'),
+    orderBy('createdAt', 'desc'),
+    limit(20)
+  );
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      latest = snap.docs.map((d) => {
+        const data = d.data({ serverTimestamps: 'estimate' });
+        return {
+          senderUid: String(data.senderUid || ''),
+          createdAtMs: data.createdAt?.toMillis?.() ?? Number(data.createdAtMs || 0),
+        };
+      });
+      recompute();
+    },
+    () => cb(0)
+  );
+  const onReadEvent = () => recompute();
+  window.addEventListener('kage:chat-read', onReadEvent);
+  return () => {
+    unsub();
+    window.removeEventListener('kage:chat-read', onReadEvent);
+  };
 }
 
 export function subscribeIncomingFriendRequests(
@@ -296,11 +508,14 @@ export function subscribeFriendMessages(
     (snap) => {
       const msgs = snap.docs
         .map((d) => {
-          const data = d.data();
+          const data = d.data({ serverTimestamps: 'estimate' });
           return {
             id: d.id,
             senderUid: String(data.senderUid || ''),
             senderName: String(data.senderName || 'Ninja'),
+            senderIsGameMaster: Boolean(data.senderIsGameMaster),
+            senderNickStyle:
+              typeof data.senderNickStyle === 'string' ? data.senderNickStyle : null,
             text: String(data.text || ''),
             createdAtMs: data.createdAt?.toMillis?.() ?? Date.now(),
           };
@@ -322,6 +537,8 @@ export async function sendFriendMessage(
   await addDoc(collection(db, 'friend_chats', pairId, 'messages'), {
     senderUid: me.uid,
     senderName: me.username.slice(0, 20),
+    senderIsGameMaster: Boolean(me.isGameMaster),
+    senderNickStyle: me.equippedNickStyle || 'default',
     text,
     createdAt: serverTimestamp(),
   });
@@ -340,12 +557,15 @@ function getTimestampMs(val: unknown): number {
 }
 
 function mapGuildDoc(id: string, data: Record<string, unknown>): GuildData {
+  const rawTag = typeof data.tag === 'string' ? data.tag.trim().replace(/^#/, '').toUpperCase() : '';
+  const hasRandomTag = isValidRandomGuildTag(rawTag);
+  const tag = hasRandomTag ? rawTag : generateDeterministicGuildTag(id);
   const rawTagNum = Number(data.tagNumber);
   const hasTagNum = Number.isFinite(rawTagNum) && rawTagNum >= 1;
   return {
     guildId: id,
     name: String(data.name || 'Guild'),
-    tag: hasTagNum ? formatGuildTag(rawTagNum) : String(data.tag || 'GLD'),
+    tag,
     tagNumber: hasTagNum ? Math.floor(rawTagNum) : undefined,
     description: String(data.description || ''),
     logoDataUrl: typeof data.logoDataUrl === 'string' && data.logoDataUrl ? data.logoDataUrl : null,
@@ -361,36 +581,10 @@ function mapGuildDoc(id: string, data: Record<string, unknown>): GuildData {
   };
 }
 
-function assignFallbackSequentialTags(guilds: GuildData[]): GuildData[] {
-  const usedNumbers = new Set<number>();
-  for (const g of guilds) {
-    if (g.tagNumber && g.tagNumber >= 1) usedNumbers.add(g.tagNumber);
-  }
-  let cursor = 1;
-  const byAge = [...guilds].sort(
-    (a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0) || a.guildId.localeCompare(b.guildId)
-  );
-  const assignedMap = new Map<string, number>();
-  for (const g of byAge) {
-    if (g.tagNumber && g.tagNumber >= 1) continue;
-    while (usedNumbers.has(cursor)) cursor++;
-    assignedMap.set(g.guildId, cursor);
-    usedNumbers.add(cursor);
-    cursor++;
-  }
-  return guilds.map((g) => {
-    const autoNum = g.tagNumber ?? assignedMap.get(g.guildId);
-    if (!autoNum) return g;
-    return { ...g, tagNumber: autoNum, tag: formatGuildTag(autoNum) };
-  });
-}
-
 export async function fetchAllGuilds(): Promise<GuildData[]> {
   const q = query(collection(db, 'guilds'), limit(100));
   const snap = await getDocs(q);
-  const mapped = assignFallbackSequentialTags(
-    snap.docs.map((d) => mapGuildDoc(d.id, d.data() as Record<string, unknown>))
-  );
+  const mapped = snap.docs.map((d) => mapGuildDoc(d.id, d.data() as Record<string, unknown>));
   return mapped.sort((a, b) => b.level - a.level || b.exp - a.exp || b.wins - a.wins);
 }
 
@@ -417,7 +611,7 @@ export function subscribeGuildMembers(
     q,
     (snap) => {
       const roleOrder: Record<GuildRole, number> = { leader: 0, co_leader: 1, member: 2 };
-      const list = snap.docs
+      const baseList: GuildMemberItem[] = snap.docs
         .map((d) => {
           const data = d.data();
           const role: GuildRole =
@@ -428,10 +622,40 @@ export function subscribeGuildMembers(
             role,
             trophies: Number(data.trophies || 0),
             isGameMaster: Boolean(data.isGameMaster),
+            specialTitle: isValidSpecialTitle(data.specialTitle) ? data.specialTitle : null,
+            donationCount: Math.max(0, Math.floor(Number(data.donationCount || 0))),
           };
         })
         .sort((a, b) => roleOrder[a.role] - roleOrder[b.role] || b.trophies - a.trophies);
-      cb(list);
+
+      cb(baseList);
+
+      // Enrich with live public profiles (trophies, specialTitle, isGameMaster, username)
+      void Promise.all(
+        baseList.map(async (m) => {
+          try {
+            const pSnap = await getDoc(doc(db, 'users', m.uid, 'public', 'profile'));
+            if (!pSnap.exists()) return m;
+            const pd = pSnap.data();
+            return {
+              ...m,
+              name: String(pd.username || pd.displayName || m.name).slice(0, 20),
+              trophies: Math.max(0, Math.floor(Number(pd.trophies ?? m.trophies))),
+              isGameMaster: Boolean(pd.isGameMaster ?? m.isGameMaster),
+              specialTitle: isValidSpecialTitle(pd.specialTitle) ? pd.specialTitle : null,
+              nickStyle: typeof pd.equippedNickStyle === 'string' ? pd.equippedNickStyle : null,
+            };
+          } catch {
+            return m;
+          }
+        })
+      ).then((enriched) => {
+        cb(
+          [...enriched].sort(
+            (a, b) => roleOrder[a.role] - roleOrder[b.role] || b.trophies - a.trophies
+          )
+        );
+      });
     },
     () => cb([])
   );
@@ -445,73 +669,60 @@ export async function createGuild(
   const description = payload.description.trim().slice(0, 120);
   if (name.length < 3) throw new Error('Nama Guild minimal 3 karakter.');
 
-  // Seed next sequential tag number from existing guilds so legacy guilds are counted accurately
-  let seedNext = 1;
+  // Collect existing tags so the new random 5-char alphanumeric tag is unique
+  const existingTags = new Set<string>();
   try {
     const existingSnap = await getDocs(query(collection(db, 'guilds'), limit(200)));
-    let maxNum = 0;
     for (const d of existingSnap.docs) {
-      const n = Number(d.data().tagNumber || 0);
-      if (Number.isFinite(n) && n > maxNum) maxNum = Math.floor(n);
+      const t = d.data().tag;
+      if (typeof t === 'string' && t.trim()) {
+        existingTags.add(t.trim().replace(/^#/, '').toUpperCase());
+      }
     }
-    seedNext = Math.max(maxNum, existingSnap.docs.length) + 1;
   } catch {
-    seedNext = 1;
+    // Proceed with random tag generation even if listing briefly fails
   }
 
   const guildId = genId('GLD').replace(/[^a-zA-Z0-9_\-]/g, '');
-  const counterRef = doc(db, 'counters', 'guilds');
+  const randomTag = generateRandomGuildTag(existingTags);
 
-  const assignedTagNumber = await runTransaction(db, async (tx) => {
-    const counterSnap = await tx.get(counterRef);
-    const currentNext = counterSnap.exists() ? Number(counterSnap.data().nextNumber || 1) : 1;
-    const assigned = Math.max(currentNext, seedNext);
-    const autoTag = formatGuildTag(assigned);
-
-    tx.set(counterRef, {
-      nextNumber: assigned + 1,
-      updatedAt: serverTimestamp(),
-    });
-    tx.set(doc(db, 'guilds', guildId), {
-      guildId,
-      name,
-      tag: autoTag,
-      tagNumber: assigned,
-      description,
-      logoDataUrl: payload.logoDataUrl || null,
-      leaderUid: me.uid,
-      coLeaderUids: [],
-      memberUids: [me.uid],
-      memberCount: 1,
-      exp: 0,
-      level: 1,
-      wins: 0,
-      losses: 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    tx.set(doc(db, 'guilds', guildId, 'members', me.uid), {
-      uid: me.uid,
-      name: me.username.slice(0, 20),
-      role: 'leader',
-      trophies: me.trophies,
-      isGameMaster: me.isGameMaster,
-      joinedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    tx.update(doc(db, 'users', me.uid, 'public', 'profile'), {
-      guildId,
-      updatedAt: serverTimestamp(),
-    });
-
-    return assigned;
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'guilds', guildId), {
+    guildId,
+    name,
+    tag: randomTag,
+    description,
+    logoDataUrl: payload.logoDataUrl || null,
+    leaderUid: me.uid,
+    coLeaderUids: [],
+    memberUids: [me.uid],
+    memberCount: 1,
+    exp: 0,
+    level: 1,
+    wins: 0,
+    losses: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   });
+  batch.set(doc(db, 'guilds', guildId, 'members', me.uid), {
+    uid: me.uid,
+    name: me.username.slice(0, 20),
+    role: 'leader',
+    trophies: me.trophies,
+    isGameMaster: me.isGameMaster,
+    joinedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'users', me.uid, 'public', 'profile'), {
+    guildId,
+    updatedAt: serverTimestamp(),
+  });
+  await batch.commit();
 
   return {
     guildId,
     name,
-    tag: formatGuildTag(assignedTagNumber),
-    tagNumber: assignedTagNumber,
+    tag: randomTag,
     description,
     logoDataUrl: payload.logoDataUrl || null,
     leaderUid: me.uid,
@@ -613,6 +824,40 @@ export async function setGuildMemberRole(
   await batch.commit();
 }
 
+export async function transferGuildLeadership(
+  guild: GuildData,
+  currentLeaderUid: string,
+  targetMemberUid: string
+): Promise<void> {
+  if (guild.leaderUid !== currentLeaderUid) {
+    throw new Error('Hanya Pemimpin saat ini yang dapat menukar kepemimpinan.');
+  }
+  if (targetMemberUid === currentLeaderUid || !guild.memberUids.includes(targetMemberUid)) {
+    throw new Error('Pilih anggota guild lain yang valid.');
+  }
+
+  // Former leader becomes Co-Leader (up to 3 slots); new leader removed from coLeaderUids
+  const nextCo = Array.from(
+    new Set([currentLeaderUid, ...guild.coLeaderUids.filter((u) => u !== targetMemberUid)])
+  ).slice(0, 3);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'guilds', guild.guildId), {
+    leaderUid: targetMemberUid,
+    coLeaderUids: nextCo,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'guilds', guild.guildId, 'members', targetMemberUid), {
+    role: 'leader',
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'guilds', guild.guildId, 'members', currentLeaderUid), {
+    role: 'co_leader',
+    updatedAt: serverTimestamp(),
+  });
+  await batch.commit();
+}
+
 export async function kickGuildMember(guild: GuildData, memberUid: string): Promise<void> {
   if (memberUid === guild.leaderUid) return;
   const nextMembers = guild.memberUids.filter((u) => u !== memberUid);
@@ -642,7 +887,7 @@ export function subscribeGuildMessages(
     (snap) => {
       const list = snap.docs
         .map((d) => {
-          const data = d.data();
+          const data = d.data({ serverTimestamps: 'estimate' });
           const role: GuildRole =
             data.senderRole === 'leader' || data.senderRole === 'co_leader'
               ? data.senderRole
@@ -652,6 +897,13 @@ export function subscribeGuildMessages(
             senderUid: String(data.senderUid || ''),
             senderName: String(data.senderName || 'Ninja'),
             senderRole: role,
+            senderTrophies: typeof data.senderTrophies === 'number' ? data.senderTrophies : undefined,
+            senderIsGameMaster: Boolean(data.senderIsGameMaster),
+            senderSpecialTitle: isValidSpecialTitle(data.senderSpecialTitle)
+              ? data.senderSpecialTitle
+              : null,
+            senderNickStyle:
+              typeof data.senderNickStyle === 'string' ? data.senderNickStyle : null,
             text: String(data.text || ''),
             createdAtMs: data.createdAt?.toMillis?.() ?? Date.now(),
           };
@@ -675,6 +927,10 @@ export async function sendGuildMessage(
     senderUid: me.uid,
     senderName: me.username.slice(0, 20),
     senderRole: role,
+    senderTrophies: Math.max(0, Math.floor(me.trophies || 0)),
+    senderIsGameMaster: Boolean(me.isGameMaster),
+    senderSpecialTitle: isValidSpecialTitle(me.specialTitle) ? me.specialTitle : null,
+    senderNickStyle: me.equippedNickStyle || 'default',
     text,
     createdAt: serverTimestamp(),
   });
@@ -875,6 +1131,7 @@ export async function startOrJoinGuildWarDuel(
         stunUntilMs: 0,
         hits: 0,
         finishedAtMs: null,
+        skin: (me.equippedSkin || 'default').slice(0, 32),
         updatedAt: serverTimestamp(),
       });
       return {
@@ -917,6 +1174,7 @@ export async function startOrJoinGuildWarDuel(
     stunUntilMs: 0,
     hits: 0,
     finishedAtMs: null,
+    skin: (me.equippedSkin || 'default').slice(0, 32),
     updatedAt: serverTimestamp(),
   });
 
@@ -998,3 +1256,354 @@ async function grantGuildWarExp(guildId: string, won: boolean): Promise<void> {
     // Non-fatal if concurrent war update already incremented
   }
 }
+
+// ============================================================
+// GUILD MISSIONS (Collective Climb Goal — GM Controlled)
+// ============================================================
+
+export interface GuildMissionProgress {
+  missionId: string;
+  progressMeters: number;
+  completed: boolean;
+  expAwarded: boolean;
+  contributions: Record<string, number>;
+  contributorNames: Record<string, string>;
+  claimedUids: string[];
+}
+
+export function subscribeGuildMissionProgress(
+  guildId: string,
+  missionId: string,
+  cb: (prog: GuildMissionProgress | null) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'guilds', guildId, 'missions', missionId),
+    (snap) => {
+      if (!snap.exists()) {
+        cb({
+          missionId,
+          progressMeters: 0,
+          completed: false,
+          expAwarded: false,
+          contributions: {},
+          contributorNames: {},
+          claimedUids: [],
+        });
+        return;
+      }
+      const d = snap.data();
+      const contributions =
+        d.contributions && typeof d.contributions === 'object'
+          ? (d.contributions as Record<string, number>)
+          : {};
+      const contributorNames =
+        d.contributorNames && typeof d.contributorNames === 'object'
+          ? (d.contributorNames as Record<string, string>)
+          : {};
+      cb({
+        missionId: String(d.missionId || missionId),
+        progressMeters: Math.max(0, Math.floor(Number(d.progressMeters || 0))),
+        completed: Boolean(d.completed),
+        expAwarded: Boolean(d.expAwarded),
+        contributions,
+        contributorNames,
+        claimedUids: Array.isArray(d.claimedUids) ? (d.claimedUids as string[]) : [],
+      });
+    },
+    () => cb(null)
+  );
+}
+
+export async function recordGuildMissionClimb(
+  guildId: string,
+  mission: GuildMissionConfig,
+  uid: string,
+  username: string,
+  meters: number
+): Promise<void> {
+  const safeMeters = Math.max(0, Math.floor(meters));
+  if (!guildId || !mission.active || !mission.id || safeMeters <= 0) return;
+  const missionRef = doc(db, 'guilds', guildId, 'missions', mission.id);
+  const guildRef = doc(db, 'guilds', guildId);
+
+  let shouldAwardExp = false;
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(missionRef);
+      const data = snap.exists() ? snap.data() : {};
+      const prevTotal = Math.max(0, Math.floor(Number(data.progressMeters || 0)));
+      const nextTotal = Math.min(10_000_000, prevTotal + safeMeters);
+      const contributions = {
+        ...((data.contributions && typeof data.contributions === 'object'
+          ? data.contributions
+          : {}) as Record<string, number>),
+      };
+      contributions[uid] = Math.max(0, Math.floor(Number(contributions[uid] || 0))) + safeMeters;
+      const contributorNames = {
+        ...((data.contributorNames && typeof data.contributorNames === 'object'
+          ? data.contributorNames
+          : {}) as Record<string, string>),
+      };
+      contributorNames[uid] = username.slice(0, 20);
+      const completed = Boolean(data.completed) || nextTotal >= mission.targetMeters;
+      const prevExpAwarded = Boolean(data.expAwarded);
+      if (completed && !prevExpAwarded && mission.rewardGuildExp > 0) {
+        shouldAwardExp = true;
+      }
+
+      tx.set(missionRef, {
+        missionId: mission.id,
+        progressMeters: nextTotal,
+        completed,
+        expAwarded: prevExpAwarded || shouldAwardExp,
+        contributions,
+        contributorNames,
+        claimedUids: Array.isArray(data.claimedUids) ? data.claimedUids : [],
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    if (shouldAwardExp) {
+      const gSnap = await getDoc(guildRef);
+      if (gSnap.exists()) {
+        const gData = gSnap.data();
+        const cappedExp = Math.min(500, Math.max(0, Math.floor(mission.rewardGuildExp)));
+        const nextExp = Number(gData.exp || 0) + cappedExp;
+        const info = getGuildLevelInfo(nextExp);
+        await updateDoc(guildRef, {
+          exp: nextExp,
+          level: info.level,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  } catch {
+    // Non-fatal if offline or transient contention
+  }
+}
+
+export async function claimGuildMissionReward(
+  profile: PlayerProfile,
+  guildId: string,
+  mission: GuildMissionConfig
+): Promise<Partial<PlayerProfile>> {
+  const missionRef = doc(db, 'guilds', guildId, 'missions', mission.id);
+  const profileRef = doc(db, 'users', profile.uid, 'public', 'profile');
+
+  const snap = await getDoc(missionRef);
+  if (!snap.exists()) {
+    throw new Error('Progres misi guild belum ada.');
+  }
+  const d = snap.data();
+  const contributions = (d.contributions || {}) as Record<string, number>;
+  const myMeters = Number(contributions[profile.uid] || 0);
+  const claimedUids = Array.isArray(d.claimedUids) ? (d.claimedUids as string[]) : [];
+  const completed = Boolean(d.completed) || Number(d.progressMeters || 0) >= mission.targetMeters;
+
+  if (!completed) throw new Error('Target misi guild belum tercapai!');
+  if (myMeters <= 0) throw new Error('Hanya anggota yang berkontribusi yang bisa klaim!');
+  if (claimedUids.includes(profile.uid)) throw new Error('Hadiah misi sudah kamu klaim.');
+
+  const nextCoins = profile.coins + Math.max(0, Math.floor(mission.rewardCoins));
+  const nextCrystals = profile.crystals + Math.max(0, Math.floor(mission.rewardCrystals));
+  const nextClaimed = Array.from(new Set([...claimedUids, profile.uid]));
+
+  const batch = writeBatch(db);
+  batch.update(missionRef, {
+    claimedUids: nextClaimed,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(profileRef, {
+    coins: nextCoins,
+    crystals: nextCrystals,
+    updatedAt: serverTimestamp(),
+  });
+  await batch.commit();
+
+  return { coins: nextCoins, crystals: nextCrystals };
+}
+
+// ============================================================
+// GUILD HELP REQUESTS (Safe Escrow — Zero EXP/Bonus, Counts Donations)
+// ============================================================
+
+export interface GuildHelpRequest {
+  id: string;
+  requesterUid: string;
+  requesterName: string;
+  currency: HelpRequestCurrency;
+  targetAmount: number;
+  filledAmount: number;
+  unclaimedAmount: number;
+  note: string;
+  createdAtMs: number;
+}
+
+export function subscribeGuildHelpRequests(
+  guildId: string,
+  cb: (reqs: GuildHelpRequest[]) => void
+): () => void {
+  const q = query(
+    collection(db, 'guilds', guildId, 'help_requests'),
+    orderBy('createdAtMs', 'desc'),
+    limit(20)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => {
+        const data = d.data();
+        const cur: HelpRequestCurrency = data.currency === 'souls' ? 'souls' : 'coins';
+        return {
+          id: d.id,
+          requesterUid: String(data.requesterUid || ''),
+          requesterName: String(data.requesterName || 'Ninja'),
+          currency: cur,
+          targetAmount: Math.max(1, Math.floor(Number(data.targetAmount || 1))),
+          filledAmount: Math.max(0, Math.floor(Number(data.filledAmount || 0))),
+          unclaimedAmount: Math.max(0, Math.floor(Number(data.unclaimedAmount || 0))),
+          note: String(data.note || ''),
+          createdAtMs: Number(data.createdAtMs || 0),
+        };
+      });
+      cb(list);
+    },
+    () => cb([])
+  );
+}
+
+export async function createGuildHelpRequest(
+  me: PlayerProfile,
+  guildId: string,
+  currency: HelpRequestCurrency,
+  rawNote: string,
+  existingReqs: GuildHelpRequest[]
+): Promise<void> {
+  const now = Date.now();
+  const recentMine = existingReqs.find(
+    (r) => r.requesterUid === me.uid && now - r.createdAtMs < HELP_REQUEST_COOLDOWN_MS
+  );
+  if (recentMine) {
+    const waitMins = Math.max(
+      1,
+      Math.ceil((HELP_REQUEST_COOLDOWN_MS - (now - recentMine.createdAtMs)) / 60_000)
+    );
+    throw new Error(`Tunggu ${waitMins} menit lagi sebelum minta bantuan baru.`);
+  }
+  const spec = HELP_REQUEST_LIMITS[currency];
+  await addDoc(collection(db, 'guilds', guildId, 'help_requests'), {
+    requesterUid: me.uid,
+    requesterName: me.username.slice(0, 20),
+    currency,
+    targetAmount: spec.maxAmount,
+    filledAmount: 0,
+    unclaimedAmount: 0,
+    note: rawNote.trim().slice(0, 60),
+    createdAtMs: now,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+/**
+ * Transfers `step` (25 Koin or 1 Soul) from donor into escrow on the help request.
+ * Grants ZERO Guild EXP and ZERO bonus rewards — strictly increments donor's donationCount!
+ */
+export async function donateToGuildHelpRequest(
+  donor: PlayerProfile,
+  guildId: string,
+  req: GuildHelpRequest
+): Promise<Partial<PlayerProfile>> {
+  if (req.requesterUid === donor.uid) {
+    throw new Error('Tidak bisa mengisi permintaanmu sendiri.');
+  }
+  const remaining = Math.max(0, req.targetAmount - req.filledAmount);
+  if (remaining <= 0) {
+    throw new Error('Permintaan ini sudah penuh!');
+  }
+
+  const spec = HELP_REQUEST_LIMITS[req.currency];
+  const amount = Math.min(spec.donateStep, remaining);
+
+  const curBalance = req.currency === 'souls' ? donor.souls || 0 : donor.coins;
+  if (curBalance < amount) {
+    throw new Error(`${spec.label} kamu kurang! Butuh ${amount} ${spec.label}.`);
+  }
+
+  const reqRef = doc(db, 'guilds', guildId, 'help_requests', req.id);
+  const memberRef = doc(db, 'guilds', guildId, 'members', donor.uid);
+  const donorProfileRef = doc(db, 'users', donor.uid, 'public', 'profile');
+
+  await runTransaction(db, async (tx) => {
+    const rSnap = await tx.get(reqRef);
+    if (!rSnap.exists()) throw new Error('Permintaan sudah dihapus.');
+    const rData = rSnap.data();
+    const curFilled = Math.max(0, Math.floor(Number(rData.filledAmount || 0)));
+    const target = Math.max(1, Math.floor(Number(rData.targetAmount || req.targetAmount)));
+    if (curFilled >= target) throw new Error('Permintaan ini sudah penuh!');
+    const actualDonate = Math.min(amount, target - curFilled);
+    const curUnclaimed = Math.max(0, Math.floor(Number(rData.unclaimedAmount || 0)));
+
+    const mSnap = await tx.get(memberRef);
+    const curDonations = mSnap.exists()
+      ? Math.max(0, Math.floor(Number(mSnap.data().donationCount || 0)))
+      : 0;
+
+    tx.update(reqRef, {
+      filledAmount: curFilled + actualDonate,
+      unclaimedAmount: curUnclaimed + actualDonate,
+      updatedAt: serverTimestamp(),
+    });
+    if (mSnap.exists()) {
+      tx.update(memberRef, {
+        donationCount: curDonations + actualDonate,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    tx.update(donorProfileRef, {
+      [req.currency]: curBalance - actualDonate,
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  if (req.currency === 'souls') {
+    return { souls: Math.max(0, curBalance - amount) };
+  }
+  return { coins: Math.max(0, curBalance - amount) };
+}
+
+export async function claimHelpRequestPayout(
+  requester: PlayerProfile,
+  guildId: string,
+  req: GuildHelpRequest
+): Promise<Partial<PlayerProfile>> {
+  if (req.requesterUid !== requester.uid) {
+    throw new Error('Hanya pembuat permintaan yang bisa klaim.');
+  }
+  const reqRef = doc(db, 'guilds', guildId, 'help_requests', req.id);
+  const profileRef = doc(db, 'users', requester.uid, 'public', 'profile');
+
+  let claimed = 0;
+  await runTransaction(db, async (tx) => {
+    const rSnap = await tx.get(reqRef);
+    if (!rSnap.exists()) throw new Error('Permintaan sudah tidak ada.');
+    const d = rSnap.data();
+    claimed = Math.max(0, Math.floor(Number(d.unclaimedAmount || 0)));
+    if (claimed <= 0) throw new Error('Belum ada bantuan baru untuk diklaim.');
+
+    const baseVal = req.currency === 'souls' ? requester.souls || 0 : requester.coins;
+    tx.update(reqRef, {
+      unclaimedAmount: 0,
+      updatedAt: serverTimestamp(),
+    });
+    tx.update(profileRef, {
+      [req.currency]: baseVal + claimed,
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  if (req.currency === 'souls') {
+    return { souls: (requester.souls || 0) + claimed };
+  }
+  return { coins: requester.coins + claimed };
+}
+

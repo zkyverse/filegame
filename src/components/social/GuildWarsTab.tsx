@@ -76,7 +76,7 @@ export const GuildWarsTab: React.FC<GuildWarsTabProps> = ({
     setBusy(true);
     try {
       await createGuildWarChallenge(profile, myGuild, target);
-      setInfoMsg(`Tantangan perang terkirim ke ${target.name} (${target.tag})!`);
+      setInfoMsg(`Tantangan perang terkirim ke ${target.name}!`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim tantangan.');
     } finally {
@@ -106,7 +106,7 @@ export const GuildWarsTab: React.FC<GuildWarsTabProps> = ({
       onStartWarDuel(room, {
         warId: war.warId,
         slot: slotIdx,
-        warLabel: `PERANG ${war.guildATag} vs ${war.guildBTag} · R${slotIdx + 1}`,
+        warLabel: `PERANG ${war.guildAName} vs ${war.guildBName} · R${slotIdx + 1}`,
       });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memulai duel perang.');
@@ -136,7 +136,7 @@ export const GuildWarsTab: React.FC<GuildWarsTabProps> = ({
       {/* Challenge another guild */}
       <div className="flex flex-col gap-2 border-2 border-[#3b242e] bg-[#181124] p-2.5">
         <div className="text-[10px] font-bold uppercase tracking-wider text-[#ffd43b]">
-          Tantang Guild Lain (Maks 3 Perwakilan · + {GUILD_WAR_WIN_EXP} EXP)
+          Tantang Guild Lain (3v3 · +{GUILD_WAR_WIN_EXP} EXP Clan · Tanpa Trofi)
         </div>
         {otherGuilds.length === 0 ? (
           <p className="text-xs text-[#a795b8]">Belum ada guild lawan untuk ditantang.</p>
@@ -190,7 +190,7 @@ export const GuildWarsTab: React.FC<GuildWarsTabProps> = ({
       {incoming.map((w) => (
         <div key={w.warId} className="flex flex-col gap-2 border-2 border-[#ffd43b] bg-[#2a1d10] p-2.5">
           <div className="text-xs font-bold text-[#ffd43b]">
-            Tantangan dari {w.guildAName} [{w.guildATag}]!
+            Tantangan dari {w.guildAName}!
           </div>
           {amOfficer ? (
             <div className="flex gap-2">
@@ -220,7 +220,7 @@ export const GuildWarsTab: React.FC<GuildWarsTabProps> = ({
       {/* Outgoing pending */}
       {myPendingOut.map((w) => (
         <div key={w.warId} className="border-2 border-[#3b242e] bg-[#160f24] px-3 py-2 text-xs text-[#cbb9d9]">
-          Menunggu jawaban dari <strong>{w.guildBName} [{w.guildBTag}]</strong>...
+          Menunggu jawaban dari <strong>{w.guildBName}</strong>...
         </div>
       ))}
 
@@ -230,15 +230,15 @@ export const GuildWarsTab: React.FC<GuildWarsTabProps> = ({
         return (
           <div key={w.warId} className="flex flex-col gap-2 border-2 border-[#d4a359] bg-[#1d1330] p-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
                 <GuildLogoThumb logo={w.guildALogo} tag={w.guildATag} size="sm" />
-                <span className="font-pixel text-[10px] text-[#ffd43b] truncate">{w.guildATag}</span>
+                <span className="text-[11px] font-extrabold text-[#ffd43b] truncate">{w.guildAName}</span>
               </div>
-              <div className="font-pixel text-sm tabular-nums text-[#fff9e6]">
+              <div className="font-pixel text-sm tabular-nums text-[#fff9e6] shrink-0 px-1">
                 {w.scoreA} - {w.scoreB}
               </div>
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="font-pixel text-[10px] text-[#ff8787] truncate">{w.guildBTag}</span>
+              <div className="flex items-center justify-end gap-1.5 min-w-0 flex-1">
+                <span className="text-[11px] font-extrabold text-[#ff8787] truncate text-right">{w.guildBName}</span>
                 <GuildLogoThumb logo={w.guildBLogo} tag={w.guildBTag} size="sm" />
               </div>
             </div>
@@ -248,11 +248,11 @@ export const GuildWarsTab: React.FC<GuildWarsTabProps> = ({
                 const bothReady = Boolean(r.repAUid && r.repBUid);
                 const iAmRep = r.repAUid === profile.uid || r.repBUid === profile.uid;
                 const mySlotUid = mySide === 'A' ? r.repAUid : r.repBUid;
-                const winnerTag =
+                const winnerName =
                   r.winnerGuildId === w.guildAId
-                    ? w.guildATag
+                    ? w.guildAName
                     : r.winnerGuildId === w.guildBId
-                      ? w.guildBTag
+                      ? w.guildBName
                       : null;
 
                 return (
@@ -268,9 +268,9 @@ export const GuildWarsTab: React.FC<GuildWarsTabProps> = ({
                       </span>
                     </div>
 
-                    {winnerTag ? (
+                    {winnerName ? (
                       <div className="text-[10px] font-bold text-[#8ce99a]">
-                        Menang: [{winnerTag}]
+                        Menang: {winnerName}
                       </div>
                     ) : (
                       <div className="flex gap-1.5">
@@ -316,17 +316,17 @@ export const GuildWarsTab: React.FC<GuildWarsTabProps> = ({
             Riwayat Perang Guild
           </div>
           {history.map((w) => {
-            const winTag = w.winnerGuildId === w.guildAId ? w.guildATag : w.guildBTag;
+            const winName = w.winnerGuildId === w.guildAId ? w.guildAName : w.guildBName;
             return (
               <div
                 key={w.warId}
-                className="flex items-center justify-between gap-2 border border-[#3b242e] bg-[#160f24] px-2.5 py-2 text-xs"
+                className="flex flex-wrap items-center justify-between gap-1.5 border border-[#3b242e] bg-[#160f24] px-2.5 py-2 text-xs"
               >
                 <span className="font-bold text-[#fff9e6]">
-                  [{w.guildATag}] {w.scoreA}-{w.scoreB} [{w.guildBTag}]
+                  {w.guildAName} {w.scoreA}-{w.scoreB} {w.guildBName}
                 </span>
                 <span className="text-[10px] font-semibold text-[#8ce99a]">
-                  Menang [{winTag}] (+{GUILD_WAR_WIN_EXP}/{GUILD_WAR_LOSS_EXP} EXP)
+                  Menang {winName} (+{GUILD_WAR_WIN_EXP}/{GUILD_WAR_LOSS_EXP} EXP)
                 </span>
               </div>
             );

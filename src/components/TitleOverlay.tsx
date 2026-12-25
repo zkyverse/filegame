@@ -1,7 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { EmoteDef, EmoteId } from '../game/emotes';
 import { GameMode, MODE_LABELS } from '../game/types';
 import { PlayerProfile } from '../services/authService';
+import { EmotePickerPopup } from './EmoteBar';
 import { PWAInstallButton } from './PWAInstallButton';
+import { StyledNickname } from './StyledNickname';
 import { TitleCrestBadge } from './TitleCrestBadge';
 
 interface TitleOverlayProps {
@@ -11,13 +14,22 @@ interface TitleOverlayProps {
   profile: PlayerProfile | null;
   muted: boolean;
   hasActiveEvent: boolean;
+  socialUnreadCount?: number;
+  broadcastBannerText?: string | null;
+  pendingClaimsCount?: number;
+  onClaimTopSeason?: () => void;
+  onOpenGmPanel?: () => void;
+  onTriggerEmote?: (id: EmoteId) => void;
+  onBuyEmote?: (emote: EmoteDef) => void;
   onToggleMute: () => void;
   onStart: () => void;
   onOpenLeaderboard: () => void;
   onOpenAuth: () => void;
+  onOpenOwnProfile?: () => void;
   onOpenSocial: () => void;
   onOpenShop: () => void;
   onOpenEvent: () => void;
+  onOpenTitleTiers: () => void;
 }
 
 const MODES: GameMode[] = ['classic', 'rush', 'duel'];
@@ -29,20 +41,44 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   profile,
   muted,
   hasActiveEvent,
+  socialUnreadCount = 0,
+  broadcastBannerText,
+  pendingClaimsCount = 0,
+  onClaimTopSeason,
+  onOpenGmPanel,
+  onTriggerEmote,
+  onBuyEmote,
   onToggleMute,
   onStart,
   onOpenLeaderboard,
   onOpenAuth,
+  onOpenOwnProfile,
   onOpenSocial,
   onOpenShop,
   onOpenEvent,
+  onOpenTitleTiers,
 }) => {
+  const [emoteOpen, setEmoteOpen] = useState(false);
   const modeMeta = MODE_LABELS[selectedMode];
+  const hasBanner = Boolean(broadcastBannerText && broadcastBannerText.trim().length > 0);
+  const topOffsetClass = hasBanner ? 'top-8 sm:top-9' : 'top-3 sm:top-4';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col items-center justify-between px-4 py-3 sm:py-5">
+      {/* Slim GM Broadcast Banner strip */}
+      {hasBanner && (
+        <div
+          className="pointer-events-auto fixed inset-x-0 top-0 z-40 flex items-center justify-center border-b-2 border-[#ffd43b] bg-[#3b1420]/95 px-3 py-1 text-center shadow-md"
+          role="status"
+        >
+          <span className="truncate font-pixel text-[8px] sm:text-[9px] tracking-wide text-[#ffe066]">
+            📢 {broadcastBannerText}
+          </span>
+        </div>
+      )}
+
       {/* Top-left sound toggle, install app & social navigation (Social snaps up when Install hides after installing!) */}
-      <div className="pointer-events-auto fixed left-3 top-3 sm:left-5 sm:top-4 z-30 flex flex-col items-start gap-1.5">
+      <div className={`pointer-events-auto fixed left-3 sm:left-5 ${topOffsetClass} z-30 flex flex-col items-start gap-1.5`}>
         <button
           type="button"
           aria-label={muted ? 'Hidupkan sound' : 'Matikan sound'}
@@ -75,7 +111,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             e.currentTarget.blur();
             onOpenSocial();
           }}
-          className="pixel-btn font-pixel flex cursor-pointer items-center gap-1.5 bg-[#2e1e47]/95 px-2.5 py-1.5 sm:py-2 text-[9px] sm:text-[10px] text-[#e5dbff] whitespace-nowrap shrink-0"
+          className="pixel-btn font-pixel relative flex cursor-pointer items-center gap-1.5 bg-[#2e1e47]/95 px-2.5 py-1.5 sm:py-2 text-[9px] sm:text-[10px] text-[#e5dbff] whitespace-nowrap shrink-0"
         >
           <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="#ffd43b" strokeWidth="2.2" aria-hidden="true">
             <circle cx="9" cy="8" r="3" />
@@ -84,11 +120,19 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <path d="M16.5 14.5c2.5.4 4.5 2 4.5 4.5" strokeLinecap="square" />
           </svg>
           <span>SOSIAL</span>
+          {socialUnreadCount > 0 && (
+            <span
+              className="absolute -right-1.5 -top-1.5 flex min-w-[18px] items-center justify-center rounded-full border border-[#1a0b24] bg-[#e03131] px-1 py-0.5 text-[8px] font-bold leading-none text-white shadow"
+              aria-label={`${socialUnreadCount} pesan baru`}
+            >
+              {socialUnreadCount > 9 ? '9+' : socialUnreadCount}
+            </span>
+          )}
         </button>
       </div>
 
-      {/* Standalone distinct EVENT button offset lower on the left-mid margin (zero overlap with title or standing ninja!) */}
-      <div className="pointer-events-auto fixed left-3 top-[300px] sm:left-5 sm:top-[224px] z-30">
+      {/* Standalone distinct EVENT + GM Panel + Season Reward Claim buttons on left-mid margin */}
+      <div className={`pointer-events-auto fixed left-3 ${hasBanner ? 'top-[320px] sm:top-[244px]' : 'top-[300px] sm:top-[224px]'} sm:left-5 z-30 flex flex-col items-start gap-1.5`}>
         <button
           type="button"
           aria-label="Buka menu event dan berita"
@@ -110,32 +154,118 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             />
           )}
         </button>
+
+        {profile?.isGameMaster && onOpenGmPanel && (
+          <button
+            type="button"
+            aria-label="Buka Panel GM"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenGmPanel();
+            }}
+            className="pixel-btn font-pixel flex cursor-pointer items-center gap-1.5 border-[#ffd43b] bg-[#5c1616]/95 px-2.5 py-1.5 text-[8px] sm:text-[9px] text-[#fff3bf] whitespace-nowrap shrink-0"
+          >
+            <span aria-hidden="true">👑</span>
+            <span>PANEL GM</span>
+          </button>
+        )}
+
+        {pendingClaimsCount > 0 && onClaimTopSeason && (
+          <button
+            type="button"
+            aria-label="Klaim hadiah musim"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onClaimTopSeason();
+            }}
+            className="pixel-btn font-pixel flex cursor-pointer items-center gap-1.5 bg-[#0f5132]/95 px-2.5 py-1.5 text-[8px] sm:text-[9px] text-[#63e6be] whitespace-nowrap shrink-0"
+          >
+            <span aria-hidden="true">🎁</span>
+            <span>KLAIM ({pendingClaimsCount})</span>
+          </button>
+        )}
       </div>
 
+      {/* Right-mid Emote trigger button & popup (clear of center standing ninja!) */}
+      {onTriggerEmote && (
+        <div className={`pointer-events-auto fixed right-3 ${hasBanner ? 'top-[320px] sm:top-[244px]' : 'top-[300px] sm:top-[224px]'} sm:right-5 z-30 flex flex-col items-end`}>
+          <button
+            type="button"
+            aria-label="Buka pilihan emote"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setEmoteOpen((prev) => !prev);
+            }}
+            className="pixel-btn font-pixel flex cursor-pointer items-center gap-1.5 bg-[#2a1d42]/95 px-2.5 py-1.5 sm:py-2 text-[9px] sm:text-[10px] text-[#ffe066] whitespace-nowrap shrink-0"
+          >
+            <span aria-hidden="true">💃</span>
+            <span>EMOTE</span>
+          </button>
+          {emoteOpen && (
+            <div className="mt-1.5">
+              <EmotePickerPopup
+                open={emoteOpen}
+                ownedEmotes={profile?.ownedEmotes ?? ['wave']}
+                isGameMaster={Boolean(profile?.isGameMaster)}
+                compact
+                onSelect={(id) => onTriggerEmote(id)}
+                onRequestBuy={onBuyEmote}
+                onClose={() => setEmoteOpen(false)}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Top-right account trigger & carved Title/Trophy crest */}
-      <div className="pointer-events-auto fixed right-3 top-3 sm:right-5 sm:top-4 z-30 flex flex-col items-end gap-1.5">
+      <div className={`pointer-events-auto fixed right-3 sm:right-5 ${topOffsetClass} z-30 flex flex-col items-end gap-1.5`}>
         <button
           type="button"
           onClick={(e) => {
             e.currentTarget.blur();
-            onOpenAuth();
+            if (profile && onOpenOwnProfile) {
+              onOpenOwnProfile();
+            } else {
+              onOpenAuth();
+            }
           }}
-          className="pixel-btn font-pixel flex cursor-pointer items-center gap-2 bg-[#2a213d]/95 px-3 py-1.5 sm:py-2 text-[10px] text-[#ffe066] whitespace-nowrap shrink-0"
+          className="pixel-btn font-pixel flex cursor-pointer items-center gap-1.5 bg-[#2a213d]/95 px-2.5 py-1.5 sm:py-2 text-[10px] text-[#ffe066] whitespace-nowrap shrink-0"
+          aria-label={profile ? 'Lihat profil saya' : 'Masuk akun'}
         >
-          <span>{profile ? profile.username : 'MASUK'}</span>
+          {profile ? (
+            <StyledNickname
+              name={profile.username}
+              nickStyleId={profile.equippedNickStyle}
+              isGameMaster={profile.isGameMaster}
+              className="font-pixel text-[10px]"
+              wingClassName="h-3.5 w-3.5"
+            />
+          ) : (
+            <span>MASUK</span>
+          )}
         </button>
         {profile && (
-          <TitleCrestBadge
-            trophies={profile.trophies}
-            isGameMaster={profile.isGameMaster}
-            specialTitle={profile.specialTitle}
-            compact
-          />
+          <button
+            type="button"
+            aria-label="Lihat tingkatan gelar"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenTitleTiers();
+            }}
+            className="cursor-pointer transition-transform active:scale-95"
+          >
+            <TitleCrestBadge
+              trophies={profile.trophies}
+              isGameMaster={profile.isGameMaster}
+              specialTitle={profile.specialTitle}
+              compact
+            />
+          </button>
         )}
       </div>
 
       {/* Upper calm sky negative space: bespoke retro SVG title lockup */}
-      <div className="flex flex-col items-center gap-1.5 pt-32 sm:pt-2">
+      <div className={`flex flex-col items-center gap-1.5 ${hasBanner ? 'pt-36 sm:pt-9' : 'pt-32 sm:pt-2'}`}>
         <svg
           viewBox="0 0 420 116"
           className="w-[260px] sm:w-[370px] md:w-[410px] h-auto drop-shadow-[0_6px_0_rgba(12,7,20,0.9)]"
@@ -204,8 +334,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </button>
       </div>
 
-      {/* Bottom mode selector, primary CTA, control hint & credit */}
-      <div className="pointer-events-auto flex w-full max-w-xl flex-col items-center gap-2.5">
+      {/* Bottom mode selector, primary CTA & credit */}
+      <div className="pointer-events-auto flex w-full max-w-xl flex-col items-center gap-2">
         {/* 3 Cool Mode Switcher */}
         <div
           className="grid w-full max-w-lg grid-cols-3 gap-1.5 border-2 border-[#d4a359] bg-[#160f24]/92 p-1"
@@ -267,13 +397,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
           </button>
         </div>
 
-        {/* Single flat control-hint line */}
-        <p className="text-stroke-sm text-center text-[11px] sm:text-xs font-semibold tracking-wide text-[#f8efd4]/90">
-          ← / A Kiri · → / D Kanan · Esc Jeda
-        </p>
-
         {/* Required footer credit */}
-        <div className="text-stroke-sm flex flex-col items-center gap-0.5 text-center leading-tight">
+        <div className="text-stroke-sm flex flex-col items-center gap-0.5 pt-0.5 text-center leading-tight">
           <p className="text-[11px] font-medium tracking-wide text-[#d4a359]/95">
             ©2026 Pandu Rizky Prasistyo
           </p>

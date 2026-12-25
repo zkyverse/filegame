@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   COIN_BONUS_POINTS,
+  COIN_MIN_HEIGHT,
+  LOOT_MIN_HEIGHT,
   SAFE_OPENING_SEGMENTS,
   attemptClimb,
   createInitialGameState,
@@ -17,10 +19,44 @@ import {
   sanitizePlayerName,
   tickComboTimer,
 } from './logic';
-import { DUEL_STUN_SECONDS, LeaderboardEntry, RushLeaderboardEntry } from './types';
-import { applyDuelTrophyDelta, getTitleRank, isGameMasterAccount } from './ranks';
-import { DEFAULT_GLOBAL_EVENTS, getEffectiveCoinRainState, isSnowEventActive } from './events';
-import { NINJA_SKINS, canAffordSkin, getNinjaSkin, isSkinUnlocked } from './skins';
+import {
+  DUEL_STUN_SECONDS,
+  LEADERBOARD_LIMIT,
+  LeaderboardEntry,
+  RushLeaderboardEntry,
+} from './types';
+import {
+  DECAY_FLOOR_TROPHIES,
+  LEGEND_RANK_MIN_TROPHIES,
+  applyDuelTrophyDelta,
+  computeInactivityDecay,
+  getTitleRank,
+  isGameMasterAccount,
+} from './ranks';
+import {
+  DEFAULT_GLOBAL_EVENTS,
+  getEffectiveCoinRainState,
+  isGuildMissionActive,
+  isSnowEventActive,
+  isSoulEventActive,
+} from './events';
+import {
+  NINJA_SKINS,
+  canAffordSkin,
+  getAllSkins,
+  getNinjaSkin,
+  isSkinUnlocked,
+  registerCustomSkins,
+  sortSkinsByRarity,
+} from './skins';
+import { BGM_TRACKS, getBgmTrackById } from './audio';
+import {
+  NICK_STYLES,
+  canAffordNickStyle,
+  isNickStyleUnlocked,
+} from './nickStyles';
+import { getCurrentSeasonKey, getSeasonRewardForRank } from './seasons';
+import { getEmoteDef, isEmoteUnlocked } from './emotes';
 
 function seededRng(seed: number): () => number {
   return createSeededRng(seed);
@@ -228,8 +264,10 @@ test('Duel Kembar trophies (+20 win / -10 loss, min 0), title tiers, and Game Ma
   assert.equal(getTitleRank(40).label, 'Pendaki Bambu');
   assert.equal(getTitleRank(100).label, 'Ninja Kilat');
   assert.equal(getTitleRank(180).label, 'Master Dahan');
-  assert.equal(getTitleRank(280).label, 'Legenda Rembulan');
-  assert.equal(getTitleRank(400).label, 'Shogun Puncak');
+  assert.equal(getTitleRank(320).label, 'Shogun Puncak');
+  assert.equal(getTitleRank(599).label, 'Shogun Puncak');
+  assert.equal(getTitleRank(600).label, 'Legenda Rembulan');
+  assert.equal(getTitleRank(850).label, 'Legenda Rembulan');
 
   assert.equal(isGameMasterAccount('pandurizky377@gmail.com'), true);
   assert.equal(isGameMasterAccount('PANDURIZKY377@GMAIL.COM'), true);
@@ -282,13 +320,23 @@ test('leaderboards deduplicate per player and retain only personal best (400->30
 
 import {
   GUILD_WAR_WIN_EXP,
+  HELP_REQUEST_COOLDOWN_MS,
+  HELP_REQUEST_LIMITS,
   computeGuildWarScore,
+  countUnreadMessages,
   createEmptyWarRounds,
+  expRequiredForGuildLevel,
   formatGuildTag,
+  formatLastSeen,
+  generateDeterministicGuildTag,
+  generateRandomGuildTag,
   getExpiredChatMessageIds,
   getGuildLevelInfo,
+  getGuildLevelTier,
   isGuildOfficer,
+  isPlayerOnline,
   isSameSenderAsPrevious,
+  isValidRandomGuildTag,
   makeFriendPairId,
   matchesGuildSearch,
   sanitizeGuildTag,
@@ -299,14 +347,15 @@ test('guild EXP level curve, war 3-0 / 2-1 scoring, and helpers work accurately'
   assert.equal(lv1.level, 1);
   assert.equal(lv1.nextLevelExp, 100);
 
-  const lv2 = getGuildLevelInfo(GUILD_WAR_WIN_EXP); // 120 EXP -> Lv.2 with 20/150
+  const lv2 = getGuildLevelInfo(GUILD_WAR_WIN_EXP); // 120 EXP -> Lv.2 with 20/160
   assert.equal(lv2.level, 2);
   assert.equal(lv2.currentExp, 20);
-  assert.equal(lv2.nextLevelExp, 150);
+  assert.equal(lv2.nextLevelExp, 160);
 
-  const lv3 = getGuildLevelInfo(260); // 100 + 150 = 250 -> Lv.3 with 10/200
+  const lv3 = getGuildLevelInfo(270); // 100 + 160 = 260 -> Lv.3 with 10/220
   assert.equal(lv3.level, 3);
   assert.equal(lv3.currentExp, 10);
+  assert.equal(lv3.nextLevelExp, 220);
 
   assert.equal(isGuildOfficer('leader'), true);
   assert.equal(isGuildOfficer('co_leader'), true);
@@ -332,19 +381,61 @@ test('guild EXP level curve, war 3-0 / 2-1 scoring, and helpers work accurately'
   assert.equal(sum21.winnerSide, 'A');
 });
 
-test('auto guild tags, search by name/tag, chat grouping, and 100-message pruning work cleanly', () => {
+test('random 5-char alphanumeric guild tags, deterministic fallback, search, chat grouping, and 100-message pruning', () => {
+  // Legacy format helper stays valid
   assert.equal(formatGuildTag(1), '#001');
-  assert.equal(formatGuildTag(12), '#012');
-  assert.equal(formatGuildTag(105), '#105');
-  assert.equal(formatGuildTag(1000), '#1000');
 
-  const g = { name: 'Bayangan Utara', tag: '#007', tagNumber: 7 };
+  // New random 5-char alphanumeric tags (e.g. K87JH)
+  const rng = createSeededRng(4242);
+  const generated = new Set<string>();
+  for (let i = 0; i < 20; i++) {
+    const tag = generateRandomGuildTag(generated, rng);
+    assert.equal(tag.length, 5);
+    assert.match(tag, /^[A-Z0-9]{5}$/);
+    assert.match(tag, /[A-Z]/, 'tag must contain at least one letter');
+    assert.match(tag, /[0-9]/, 'tag must contain at least one digit');
+    assert.equal(generated.has(tag), false, 'tag must avoid collisions');
+    assert.equal(isValidRandomGuildTag(tag), true);
+    generated.add(tag);
+  }
+  assert.equal(isValidRandomGuildTag('#001'), false);
+  assert.equal(isValidRandomGuildTag('12345'), false);
+
+  // Deterministic legacy fallback stays stable for the same guildId
+  const det1 = generateDeterministicGuildTag('GLD_LEGACY_A');
+  const det2 = generateDeterministicGuildTag('GLD_LEGACY_A');
+  const det3 = generateDeterministicGuildTag('GLD_LEGACY_B');
+  assert.equal(det1, det2);
+  assert.equal(det1.length, 5);
+  assert.notEqual(det1, det3);
+
+  const g = { name: 'Bayangan Utara', tag: 'K87JH' };
   assert.equal(matchesGuildSearch(g, ''), true);
   assert.equal(matchesGuildSearch(g, 'bayang'), true);
-  assert.equal(matchesGuildSearch(g, '#007'), true);
-  assert.equal(matchesGuildSearch(g, '007'), true);
-  assert.equal(matchesGuildSearch(g, '7'), true);
-  assert.equal(matchesGuildSearch(g, '#008'), false);
+  assert.equal(matchesGuildSearch(g, 'K87JH'), true);
+  assert.equal(matchesGuildSearch(g, '#k87jh'), true);
+  assert.equal(matchesGuildSearch(g, '87J'), true);
+  assert.equal(matchesGuildSearch(g, 'ZZ999'), false);
+
+  // Leaderboard limit is Top 20, season rewards only Top 10
+  assert.equal(LEADERBOARD_LIMIT, 20);
+  const manyScores: LeaderboardEntry[] = Array.from({ length: 25 }, (_, i) => ({
+    id: `p-${i}`,
+    uid: `u-${i}`,
+    name: `N${i}`,
+    score: (i + 1) * 10,
+    height: i + 1,
+    bestCombo: i,
+    biome: 'dusk',
+    createdAt: i + 1,
+  }));
+  const ranked20 = rankLeaderboard(manyScores);
+  assert.equal(ranked20.length, 20);
+  assert.equal(ranked20[0].score, 250);
+  assert.ok(getSeasonRewardForRank(10).coins > 0);
+  assert.equal(getSeasonRewardForRank(11).coins, 0);
+  assert.equal(getSeasonRewardForRank(11).trophies, 0);
+  assert.equal(getSeasonRewardForRank(11).crystals, 0);
 
   const msgs = [
     { id: '1', senderUid: 'a', createdAtMs: 1 },
@@ -369,8 +460,41 @@ test('auto guild tags, search by name/tag, chat grouping, and 100-message prunin
 });
 
 test('skins unlock logic (GM unlocks all), affordability, and Santa Rusa 2026 metadata', () => {
-  assert.equal(NINJA_SKINS.length, 6);
-  assert.equal(NINJA_SKINS.filter((s) => s.rarity === 'legend').length, 1);
+  assert.equal(NINJA_SKINS.length, 18);
+  assert.equal(NINJA_SKINS.filter((s) => !s.gmOnly).length, 17);
+  assert.equal(NINJA_SKINS.filter((s) => s.rarity === 'legend').length, 7);
+
+  const sutra = getNinjaSkin('sutra_noir');
+  assert.equal(sutra.currency, 'souls');
+  assert.equal(sutra.price, 190);
+  assert.equal(sutra.rarity, 'legend');
+
+  // Verify rarity & currency breakdown after swapping Iblis Merah/Hitam to QRIS and Sutra Noir to Soul
+  const newRareCoinIds = ['midnight', 'rubah_bayangan', 'samurai_baja'];
+  for (const id of newRareCoinIds) {
+    const s = getNinjaSkin(id);
+    assert.equal(s.rarity, 'rare');
+    assert.equal(s.currency, 'coins');
+  }
+  const newEpicSoulIds = ['roh_biru', 'pemburu_jiwa'];
+  for (const id of newEpicSoulIds) {
+    const s = getNinjaSkin(id);
+    assert.equal(s.rarity, 'epic');
+    assert.equal(s.currency, 'souls');
+  }
+  assert.equal(getNinjaSkin('petir_ungu').rarity, 'epic');
+  assert.equal(getNinjaSkin('petir_ungu').currency, 'crystals');
+
+  for (const id of ['iblis_merah', 'iblis_hitam']) {
+    const s = getNinjaSkin(id);
+    assert.equal(s.rarity, 'legend');
+    assert.equal(s.currency, 'idr');
+    assert.equal(s.price, 15000);
+  }
+  assert.equal(getNinjaSkin('malaikat_cahaya').rarity, 'legend');
+  assert.equal(getNinjaSkin('malaikat_cahaya').currency, 'souls');
+  assert.equal(getNinjaSkin('raja_kematian').rarity, 'legend');
+  assert.equal(getNinjaSkin('raja_kematian').currency, 'crystals');
 
   const santa = getNinjaSkin('natal2026');
   assert.equal(santa.yearBadge, '2026');
@@ -385,6 +509,10 @@ test('skins unlock logic (GM unlocks all), affordability, and Santa Rusa 2026 me
 
   assert.equal(canAffordSkin(santa, { coins: 0, crystals: 0, snowflakes: 179 }), false);
   assert.equal(canAffordSkin(santa, { coins: 0, crystals: 0, snowflakes: 180 }), true);
+
+  assert.equal(canAffordSkin(sutra, { coins: 9999, crystals: 999, snowflakes: 999, souls: 189 }), false);
+  assert.equal(canAffordSkin(sutra, { coins: 0, crystals: 0, snowflakes: 0, souls: 190 }), true);
+  assert.equal(canAffordSkin(getNinjaSkin('iblis_merah'), { coins: 999999, crystals: 9999, snowflakes: 9999, souls: 9999 }), false);
 });
 
 test('Friday 15:00-16:00 WIB automatic 2x Coin Rain vs GM 3x override, snow event, and special title priority', () => {
@@ -410,9 +538,15 @@ test('Friday 15:00-16:00 WIB automatic 2x Coin Rain vs GM 3x override, snow even
     snowUntilMs: null,
   };
   const gmOverride = getEffectiveCoinRainState(gmConfig, fri1530Wib);
-  assert.equal(gmOverride.multiplier, 3);
+  assert.equal(gmOverride.multiplier, 4);
   assert.equal(gmOverride.source, 'gm');
   assert.equal(isSnowEventActive(gmConfig, fri1530Wib), true);
+
+  const gm5x = getEffectiveCoinRainState(
+    { ...gmConfig, coinRaidMultiplier: 5 },
+    fri1530Wib
+  );
+  assert.equal(gm5x.multiplier, 5);
 
   // 3x coin multiplier produces noticeably more coins than 1x over 200 segments
   const normalTree = createInitialTree(200, seededRng(77), null, 'classic', 1, false);
@@ -439,4 +573,277 @@ test('Friday 15:00-16:00 WIB automatic 2x Coin Rain vs GM 3x override, snow even
   assert.equal(getTitleRank(0, false, 'chairman').label, 'Chairman');
   assert.equal(getTitleRank(0, false, 'vip').label, 'V.I.P');
   assert.equal(getTitleRank(100, false, null).label, 'Ninja Kilat');
+});
+
+test('duel branch layouts stay 100% identical even when coinMultiplier, snowActive, or soulActive differ', () => {
+  const treeA = createInitialTree(120, createSeededRng(54321), 100, 'duel', 1, false, false);
+  const treeB = createInitialTree(120, createSeededRng(54321), 100, 'duel', 3, true, true);
+  assert.deepEqual(
+    treeA.segments.map((s) => s.branch),
+    treeB.segments.map((s) => s.branch)
+  );
+  assert.deepEqual(
+    treeA.segments.map((s) => s.branchStyle),
+    treeB.segments.map((s) => s.branchStyle)
+  );
+});
+
+test('Soul event timer, Soul orb spawn/collection, and shocked face emote icon work accurately', () => {
+  const now = 1_800_000_000_000;
+  assert.equal(isSoulEventActive(DEFAULT_GLOBAL_EVENTS, now), false);
+  assert.equal(
+    isSoulEventActive({ ...DEFAULT_GLOBAL_EVENTS, soulEnabled: true, soulUntilMs: null }, now),
+    true
+  );
+  assert.equal(
+    isSoulEventActive(
+      { ...DEFAULT_GLOBAL_EVENTS, soulEnabled: true, soulUntilMs: now + 60_000 },
+      now
+    ),
+    true
+  );
+  assert.equal(
+    isSoulEventActive(
+      { ...DEFAULT_GLOBAL_EVENTS, soulEnabled: true, soulUntilMs: now - 1_000 },
+      now
+    ),
+    false
+  );
+
+  const soulTree = createInitialTree(200, seededRng(99), null, 'classic', 1, false, true);
+  assert.ok(soulTree.segments.some((s) => s.soul !== null));
+
+  const state = createInitialGameState('playing', seededRng(1), 'classic', null, 1, false, true);
+  const seg1 = state.segments.find((s) => s.index === 1)!;
+  seg1.branch = 'none';
+  seg1.soul = 'right';
+  const picked = attemptClimb(state, 'right', seededRng(2), 1, false, true);
+  assert.equal(picked.collectedSoul, true);
+  assert.equal(picked.nextState.souls, 1);
+
+  const shockEmote = getEmoteDef('sweat');
+  assert.equal(shockEmote.icon, '😱');
+});
+
+test('presence helpers format online and offline last-seen durations accurately', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(isPlayerOnline(now - 30_000, now), true);
+  assert.equal(isPlayerOnline(now - 180_000, now), false);
+  // Explicit offline flag immediately marks user offline even if timestamp is fresh
+  assert.equal(isPlayerOnline(now - 5_000, now, false), false);
+  // Tolerates minor device clock skew (friend clock slightly ahead)
+  assert.equal(isPlayerOnline(now + 45_000, now, true), true);
+
+  assert.equal(formatLastSeen(now - 10_000, now), 'Online');
+  assert.match(formatLastSeen(now - 5 * 60_000, now), /^Terakhir online 5 mnt lalu \(\d{2}:\d{2}\)$/);
+  assert.match(formatLastSeen(now - 3 * 3600_000, now), /^Terakhir online 3 jam lalu \(\d{2}:\d{2}\)$/);
+  assert.match(formatLastSeen(now - 2 * 86400_000, now), /^Terakhir online \d+ \w+ · \d{2}:\d{2}$/);
+  assert.equal(formatLastSeen(null, now), 'Offline · Belum tercatat');
+});
+
+test('BGM track lookup, skin rarity sorting, nick styles, and unread message counting work accurately', () => {
+  // BGM tracks (default + 3 GM-selectable MP3s)
+  assert.equal(BGM_TRACKS.length, 4);
+  assert.equal(getBgmTrackById('unknown').id, 'default');
+  assert.equal(getBgmTrackById('mice_on_venus').label, 'Mice on Venus');
+  assert.equal(getBgmTrackById('victory').id, 'victory');
+  assert.equal(getBgmTrackById('dhurke').id, 'dhurke');
+
+  // Skin rarity order: common -> rare -> epic -> legend (IDR luxury skin at end of legend)
+  const sorted = sortSkinsByRarity(NINJA_SKINS);
+  const rankMap = { common: 0, rare: 1, epic: 2, legend: 3 };
+  for (let i = 1; i < sorted.length; i++) {
+    assert.ok(rankMap[sorted[i].rarity] >= rankMap[sorted[i - 1].rarity]);
+  }
+  assert.equal(sorted[0].id, 'default');
+  assert.equal(sorted[sorted.length - 1].currency, 'idr');
+  assert.equal(sorted[sorted.length - 2].currency, 'idr');
+
+  // Nick styles (free, coin solid, coin 3-color gradient, QRIS IDR 3-color gradient)
+  assert.equal(isNickStyleUnlocked('default', [], false), true);
+  assert.equal(isNickStyleUnlocked('grad_imperial', [], false), false);
+  assert.equal(isNickStyleUnlocked('grad_imperial', ['grad_imperial'], false), true);
+  assert.equal(isNickStyleUnlocked('grad_imperial', [], true), true);
+  const gradCoin = NICK_STYLES.find((s) => s.id === 'grad_senja')!;
+  assert.equal(canAffordNickStyle(gradCoin, gradCoin.price - 1), false);
+  assert.equal(canAffordNickStyle(gradCoin, gradCoin.price), true);
+  const gradIdr = NICK_STYLES.find((s) => s.id === 'grad_royal_gold')!;
+  assert.equal(canAffordNickStyle(gradIdr, 999999), false);
+
+  // Unread counter skips own messages and counts only messages newer than lastReadMs
+  const sampleMsgs = [
+    { senderUid: 'friend', createdAtMs: 1000 },
+    { senderUid: 'me', createdAtMs: 2500 },
+    { senderUid: 'friend', createdAtMs: 3000 },
+    { senderUid: 'friend', createdAtMs: 4000 },
+  ];
+  assert.equal(countUnreadMessages(sampleMsgs, 'me', 1500), 2);
+  assert.equal(countUnreadMessages(sampleMsgs, 'me', 4000), 0);
+});
+
+test('Legenda Rembulan inactivity decay floors cleanly at 590 trophies', () => {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const now = 1_800_000_000_000;
+
+  assert.equal(LEGEND_RANK_MIN_TROPHIES, 600);
+  assert.equal(DECAY_FLOOR_TROPHIES, 590);
+
+  // Below 600: never decays
+  assert.equal(computeInactivityDecay(595, now - 5 * dayMs, now).newTrophies, 595);
+  // Less than 24h inactive: no decay
+  assert.equal(computeInactivityDecay(650, now - dayMs + 60_000, now).newTrophies, 650);
+  // 2 full days inactive from 640 -> -30 = 610
+  const d2 = computeInactivityDecay(640, now - 2 * dayMs, now);
+  assert.equal(d2.daysMissed, 2);
+  assert.equal(d2.newTrophies, 610);
+  // Heavy inactivity floors at 590 (never below 590)
+  const floorRes = computeInactivityDecay(605, now - 10 * dayMs, now);
+  assert.equal(floorRes.newTrophies, 590);
+});
+
+test('weekly season reward curve and Friday 15:00 WIB season key rollover work accurately', () => {
+  assert.deepEqual(getSeasonRewardForRank(1), { rank: 1, trophies: 45, coins: 80, crystals: 8 });
+  assert.deepEqual(getSeasonRewardForRank(2), { rank: 2, trophies: 32, coins: 55, crystals: 6 });
+  assert.deepEqual(getSeasonRewardForRank(3), { rank: 3, trophies: 24, coins: 40, crystals: 4 });
+  assert.deepEqual(getSeasonRewardForRank(5), { rank: 5, trophies: 16, coins: 25, crystals: 3 });
+  assert.deepEqual(getSeasonRewardForRank(10), { rank: 10, trophies: 10, coins: 15, crystals: 2 });
+  assert.deepEqual(getSeasonRewardForRank(11), { rank: 11, trophies: 0, coins: 0, crystals: 0 });
+
+  // Friday 2026-12-25 14:55 WIB (07:55 UTC) vs 15:05 WIB (08:05 UTC)
+  const beforeReset = Date.UTC(2026, 11, 25, 7, 55, 0);
+  const afterReset = Date.UTC(2026, 11, 25, 8, 5, 0);
+  assert.notEqual(getCurrentSeasonKey(beforeReset), getCurrentSeasonKey(afterReset));
+});
+
+test('custom skins registry and emote unlock helpers work accurately', () => {
+  registerCustomSkins([
+    {
+      id: 'idul_fitri_test',
+      name: 'Pendekar Ketupat',
+      rarity: 'epic',
+      rarityLabel: 'Epic',
+      rarityColor: '#b197fc',
+      currency: 'event_tokens',
+      price: 60,
+      description: 'Test skin',
+      parts: { headgear: 'peci', face: 'classic', scarf: 'cape', aura: 'lantern_gold' },
+      palette: {
+        suitDark: '#0b3d24',
+        suitMid: '#1f7a4c',
+        suitRim: '#51cf66',
+        skin: '#f1c27d',
+        eye: '#fff9db',
+        band: '#1f7a4c',
+        bandLight: '#51cf66',
+        belt: '#ffd43b',
+        steel: '#e9ecef',
+        trim: '#ffd43b',
+        boots: '#0b3d24',
+        scarfA: '#ffd43b',
+        scarfB: '#fff3bf',
+      },
+      isCustom: true,
+      active: true,
+    },
+  ]);
+  const loaded = getNinjaSkin('idul_fitri_test');
+  assert.equal(loaded.id, 'idul_fitri_test');
+  assert.equal(loaded.parts?.headgear, 'peci');
+  assert.equal(canAffordSkin(loaded, { coins: 0, crystals: 0, snowflakes: 0, eventTokens: 59 }), false);
+  assert.equal(canAffordSkin(loaded, { coins: 0, crystals: 0, snowflakes: 0, eventTokens: 60 }), true);
+  registerCustomSkins([]);
+
+  assert.equal(isEmoteUnlocked('wave', [], false), true);
+  assert.equal(isEmoteUnlocked('joget', [], false), false);
+  assert.equal(isEmoteUnlocked('joget', ['joget'], false), true);
+  assert.equal(isEmoteUnlocked('taunt_laugh', [], true), true);
+});
+
+test('GM-exclusive avatar skin is hidden from non-GM shops and blocked from non-GM unlock', () => {
+  const gmSkin = getNinjaSkin('gm_creator');
+  assert.equal(gmSkin.id, 'gm_creator');
+  assert.equal(gmSkin.gmOnly, true);
+  assert.equal(gmSkin.specialFeature, 'gm_avatar');
+
+  const playerShop = getAllSkins(false, false);
+  const gmShop = getAllSkins(false, true);
+  assert.equal(playerShop.some((s) => s.id === 'gm_creator'), false);
+  assert.equal(gmShop.some((s) => s.id === 'gm_creator'), true);
+
+  assert.equal(isSkinUnlocked('gm_creator', ['gm_creator'], false), false);
+  assert.equal(isSkinUnlocked('gm_creator', [], false), false);
+  assert.equal(isSkinUnlocked('gm_creator', [], true), true);
+});
+
+test('loot altitude gates: coins start at 15m and souls/snowflakes start at 50m', () => {
+  assert.equal(COIN_MIN_HEIGHT, 15);
+  assert.equal(LOOT_MIN_HEIGHT, 50);
+
+  const tree = createInitialTree(200, seededRng(2026), null, 'classic', 3, true, true);
+  for (const seg of tree.segments) {
+    if (seg.index < COIN_MIN_HEIGHT) {
+      assert.equal(seg.coin, null, `coin must not spawn at ${seg.index}m`);
+    }
+    if (seg.index < LOOT_MIN_HEIGHT) {
+      assert.equal(seg.snowflake, null, `snowflake must not spawn at ${seg.index}m`);
+      assert.equal(seg.soul, null, `soul must not spawn at ${seg.index}m`);
+    }
+  }
+  assert.ok(tree.segments.some((s) => s.index >= COIN_MIN_HEIGHT && s.coin !== null));
+  assert.ok(tree.segments.some((s) => s.index >= LOOT_MIN_HEIGHT && s.snowflake !== null));
+  assert.ok(tree.segments.some((s) => s.index >= LOOT_MIN_HEIGHT && s.soul !== null));
+});
+
+test('guild level tiers (1-10, 11-13, 14-15, 16-17, 18-19, 20+), steeper EXP curve, mission active, and help limits', () => {
+  assert.equal(getGuildLevelTier(1).id, 'pemula');
+  assert.equal(getGuildLevelTier(10).id, 'pemula');
+  assert.equal(getGuildLevelTier(11).id, 'baja');
+  assert.equal(getGuildLevelTier(13).id, 'baja');
+  assert.equal(getGuildLevelTier(14).id, 'giok');
+  assert.equal(getGuildLevelTier(15).id, 'giok');
+  assert.equal(getGuildLevelTier(16).id, 'kristal');
+  assert.equal(getGuildLevelTier(17).id, 'kristal');
+  assert.equal(getGuildLevelTier(18).id, 'shogun');
+  assert.equal(getGuildLevelTier(19).id, 'shogun');
+  assert.equal(getGuildLevelTier(20).id, 'legenda');
+  assert.equal(getGuildLevelTier(30).id, 'legenda');
+  assert.equal(getGuildLevelTier(20).animated, true);
+
+  // EXP requirement strictly rises across every tier boundary
+  assert.ok(expRequiredForGuildLevel(11) > expRequiredForGuildLevel(10));
+  assert.ok(expRequiredForGuildLevel(14) > expRequiredForGuildLevel(13));
+  assert.ok(expRequiredForGuildLevel(16) > expRequiredForGuildLevel(15));
+  assert.ok(expRequiredForGuildLevel(18) > expRequiredForGuildLevel(17));
+  assert.ok(expRequiredForGuildLevel(20) > expRequiredForGuildLevel(19));
+
+  const now = 1_800_000_000_000;
+  assert.equal(isGuildMissionActive(DEFAULT_GLOBAL_EVENTS, now), false);
+  const activeCfg = {
+    ...DEFAULT_GLOBAL_EVENTS,
+    guildMission: {
+      id: 'gm_1',
+      active: true,
+      title: 'Panjat 5.000m',
+      targetMeters: 5000,
+      rewardCoins: 300,
+      rewardCrystals: 10,
+      rewardGuildExp: 200,
+      untilMs: null,
+    },
+  };
+  assert.equal(isGuildMissionActive(activeCfg, now), true);
+  assert.equal(
+    isGuildMissionActive(
+      { ...activeCfg, guildMission: { ...activeCfg.guildMission, untilMs: now - 1 } },
+      now
+    ),
+    false
+  );
+
+  // Balanced help request limits & 6-hour cooldown
+  assert.equal(HELP_REQUEST_COOLDOWN_MS, 6 * 60 * 60 * 1000);
+  assert.equal(HELP_REQUEST_LIMITS.coins.maxAmount, 100);
+  assert.equal(HELP_REQUEST_LIMITS.coins.donateStep, 25);
+  assert.equal(HELP_REQUEST_LIMITS.souls.maxAmount, 5);
+  assert.equal(HELP_REQUEST_LIMITS.souls.donateStep, 1);
 });

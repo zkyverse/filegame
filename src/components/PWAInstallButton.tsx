@@ -8,6 +8,16 @@ export const PWAInstallButton: React.FC = () => {
 
   if (isInstalled) return null;
 
+  const isInIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
   const handleClick = async () => {
     if (isInstallable) {
       await install();
@@ -48,7 +58,14 @@ export const PWAInstallButton: React.FC = () => {
                 className="mx-auto h-16 w-16 border-2 border-[#d4a359] object-cover"
               />
               <h3 className="font-pixel text-sm text-[#ffd43b]">PASANG KAGE CLIMB</h3>
-              {isIOS ? (
+              {isInIframe ? (
+                <p className="text-xs leading-relaxed text-[#f8efd4]">
+                  Browser tidak mengizinkan install dari dalam frame pratinjau.<br />
+                  1. Buka tautan game langsung di <strong>Google Chrome</strong> (bukan pratinjau / WhatsApp).<br />
+                  2. Ketuk tombol <strong>INSTALL</strong> atau ikon <strong>⋮ → Instal aplikasi</strong>.<br />
+                  3. Kage Climb siap terpasang dengan logo penuh!
+                </p>
+              ) : isIOS ? (
                 <p className="text-xs leading-relaxed text-[#f8efd4]">
                   1. Ketuk tombol <strong>Bagikan (Share)</strong> di Safari.<br />
                   2. Pilih <strong>Tambahkan ke Layar Utama</strong>.<br />
@@ -58,7 +75,7 @@ export const PWAInstallButton: React.FC = () => {
                 <p className="text-xs leading-relaxed text-[#f8efd4]">
                   1. Ketuk ikon <strong>titik tiga (⋮)</strong> di pojok kanan atas Chrome.<br />
                   2. Pilih <strong>Instal aplikasi</strong> atau <strong>Tambahkan ke layar utama</strong>.<br />
-                  3. Game langsung terpasang dengan logo Kage Climb!
+                  3. Pastikan kamu membuka lewat Chrome (bukan browser bawaan WhatsApp/IG).
                 </p>
               )}
               <button

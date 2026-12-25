@@ -1,23 +1,86 @@
-// Procedural Web Audio API SFX (Hirajoshi pentatonic) + looping custom MP3 backsound.
+// Procedural Web Audio API SFX (Hirajoshi pentatonic) + looping GM-selectable MP3 backsounds.
 const HIRAJOSHI_HZ = [293.66, 329.63, 349.23, 440.0, 466.16, 587.33, 659.25, 698.46, 880.0];
-const BGM_URL = '/assets/aistudio/backsound_kage_climb_3af1a7d1.mp3';
+
+export interface BgmTrackDef {
+  id: string;
+  label: string;
+  subtitle: string;
+  url: string;
+}
+
+export const BGM_TRACKS: BgmTrackDef[] = [
+  {
+    id: 'default',
+    label: 'Kage Climb (Klasik)',
+    subtitle: 'Tema bawaan ninja',
+    url: '/assets/aistudio/backsound_kage_climb_3af1a7d1.mp3',
+  },
+  {
+    id: 'mice_on_venus',
+    label: 'Mice on Venus',
+    subtitle: 'Tenang & atmosferik',
+    url: '/assets/aistudio/1-11._Mice_on_Venus_febca660.mp3',
+  },
+  {
+    id: 'victory',
+    label: 'Victory ~ All Aspects',
+    subtitle: 'Semangat & penuh energi',
+    url: '/assets/aistudio/3-59._Victory____A_Win_in_All_Aspects_7032946a.mp3',
+  },
+  {
+    id: 'dhurke',
+    label: 'Dhurke ~ Never Yields',
+    subtitle: 'Heroik & dramatis',
+    url: '/assets/aistudio/3-49._Dhurke___A_Dragon_Never_Yields__274fbaed.mp3',
+  },
+];
+
+export function getBgmTrackById(trackId?: string | null): BgmTrackDef {
+  if (!trackId) return BGM_TRACKS[0];
+  return BGM_TRACKS.find((t) => t.id === trackId) ?? BGM_TRACKS[0];
+}
+
 const BGM_VOLUME = 0.34;
 
 // Shared singleton HTMLAudioElement so music flows smoothly across screens & modes
 let sharedBgm: HTMLAudioElement | null = null;
+let currentTrackId: string = BGM_TRACKS[0].id;
+let lastMuted = false;
 
 function getSharedBgm(): HTMLAudioElement | null {
   if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
   if (!sharedBgm) {
-    sharedBgm = new Audio(BGM_URL);
+    sharedBgm = new Audio(getBgmTrackById(currentTrackId).url);
     sharedBgm.loop = true;
-    sharedBgm.preload = 'auto';
+    sharedBgm.preload = 'none';
     sharedBgm.volume = BGM_VOLUME;
   }
   return sharedBgm;
 }
 
+export function setActiveBgmTrack(trackId?: string | null, forceStart = false): void {
+  const nextTrack = getBgmTrackById(trackId);
+  if (nextTrack.id === currentTrackId) return;
+  currentTrackId = nextTrack.id;
+
+  const bgm = getSharedBgm();
+  if (!bgm) return;
+  const wasPlaying = !bgm.paused || forceStart;
+  bgm.pause();
+  bgm.src = nextTrack.url;
+  bgm.currentTime = 0;
+  bgm.muted = lastMuted;
+  bgm.volume = BGM_VOLUME;
+  bgm.load();
+  if (!lastMuted && wasPlaying) {
+    void bgm.play().catch(() => {
+      // Browser waits for next user gesture
+    });
+  }
+}
+
 export function syncBgmPlayback(muted: boolean, allowStart = false): void {
+  lastMuted = muted;
   const bgm = getSharedBgm();
   if (!bgm) return;
   bgm.muted = muted;
@@ -193,5 +256,48 @@ export class RetroAudioEngine {
   public playUiBlip(high = false): void {
     this.unlock();
     this.playTone(high ? 660 : 440, high ? 784 : 520, 0.055, 'square', 0.06);
+  }
+
+  public playEmoteSound(emoteId: string): void {
+    this.unlock();
+    switch (emoteId) {
+      case 'wave':
+        this.playTone(523.25, 659.25, 0.12, 'triangle', 0.1, 0);
+        this.playTone(659.25, 783.99, 0.14, 'triangle', 0.09, 0.11);
+        break;
+      case 'joget': {
+        const notes = [392, 523.25, 440, 587.33, 523.25, 659.25, 587.33, 783.99];
+        notes.forEach((n, idx) => {
+          this.playTone(n, n * 1.03, 0.09, 'square', 0.055, idx * 0.11);
+        });
+        break;
+      }
+      case 'taunt_laugh': {
+        // Cheeky retro "HA-HA-HA-HA!" laugh rhythm
+        const laugh = [784, 659.25, 740, 622.25, 698.46, 587.33];
+        laugh.forEach((n, idx) => {
+          this.playTone(n, n * 0.86, 0.095, 'sawtooth', 0.075, idx * 0.115);
+        });
+        break;
+      }
+      case 'clap':
+        for (let i = 0; i < 4; i++) {
+          this.playNoise(0.055, 2200, 0.16, i * 0.18);
+          this.playTone(420, 260, 0.04, 'triangle', 0.05, i * 0.18);
+        }
+        break;
+      case 'bow':
+        this.playTone(293.66, 293.66, 0.16, 'triangle', 0.09, 0);
+        this.playTone(440, 440, 0.24, 'triangle', 0.1, 0.16);
+        this.playTone(587.33, 587.33, 0.34, 'sine', 0.08, 0.32);
+        break;
+      case 'sweat':
+        this.playTone(980, 420, 0.16, 'sine', 0.11, 0);
+        this.playTone(520, 320, 0.18, 'triangle', 0.08, 0.15);
+        this.playNoise(0.07, 1400, 0.08, 0.12);
+        break;
+      default:
+        this.playUiBlip(true);
+    }
   }
 }

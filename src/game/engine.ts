@@ -6,18 +6,23 @@ import {
   qualifiesForLeaderboard,
   tickComboTimer,
 } from './logic';
+import { EmoteId, getEmoteDef } from './emotes';
+import type { SeasonalThemeId } from './events';
 import { NinjaSkinId, getNinjaSkin } from './skins';
 import {
   BIOME_PALETTES,
   drawBranch,
   drawDizzyStars,
+  drawEmoteOverlay,
   drawForestGround,
   drawGoldCoin,
   drawNinjaSprite,
   drawPixelArrow,
   drawRetroBackground,
-  drawSnowfall,
-  drawSnowflakePickup,
+  drawSeasonalAtmosphere,
+  drawSeasonalPickup,
+  drawSoulAtmosphere,
+  drawSoulPickup,
   drawSummitBanner,
   drawTimeBonusPickup,
   drawTrunkSegment,
@@ -114,8 +119,11 @@ export class KageClimbEngine {
   private leaderboardEntries: LeaderboardEntry[] = [];
   private suspended = false;
   private skinId: NinjaSkinId = 'default';
-  private coinMultiplier: 1 | 2 | 3 = 1;
+  private coinMultiplier: number = 1;
   private snowActive = false;
+  private soulActive = false;
+  private seasonalTheme: SeasonalThemeId = 'none';
+  private activeEmote: { id: EmoteId; remaining: number; duration: number } | null = null;
   private runSummary: RunSummary | null = null;
   private onHudUpdate: (snapshot: HudSnapshot) => void;
   private lastHudPush = 0;
@@ -270,9 +278,22 @@ export class KageClimbEngine {
     this.skinId = skinId;
   }
 
-  public setEventState(opts: { coinMultiplier: 1 | 2 | 3; snowActive: boolean }): void {
+  public setEventState(opts: {
+    coinMultiplier: number;
+    snowActive: boolean;
+    soulActive?: boolean;
+    seasonalTheme?: SeasonalThemeId;
+  }): void {
     this.coinMultiplier = opts.coinMultiplier;
     this.snowActive = opts.snowActive;
+    this.soulActive = Boolean(opts.soulActive);
+    this.seasonalTheme = opts.seasonalTheme ?? (opts.snowActive ? 'snow' : 'none');
+  }
+
+  public triggerEmote(emoteId: EmoteId): void {
+    const def = getEmoteDef(emoteId);
+    this.activeEmote = { id: emoteId, remaining: def.durationSec, duration: def.durationSec };
+    this.audio.playEmoteSound(emoteId);
   }
 
   public setSuspended(suspended: boolean): void {
@@ -327,7 +348,8 @@ export class KageClimbEngine {
       mode,
       undefined,
       this.coinMultiplier,
-      this.snowActive
+      this.snowActive,
+      this.soulActive
     );
     this.runSummary = null;
     this.pendingGameOverModal = false;
@@ -462,7 +484,14 @@ export class KageClimbEngine {
 
   private processClimbInput(side: Side): void {
     const prevSide = this.state.playerSide;
-    const result = attemptClimb(this.state, side, Math.random, this.coinMultiplier, this.snowActive);
+    const result = attemptClimb(
+      this.state,
+      side,
+      Math.random,
+      this.coinMultiplier,
+      this.snowActive,
+      this.soulActive
+    );
     const crossedTrunk = prevSide !== side;
 
     if (result.hitBranch) {
@@ -526,6 +555,13 @@ export class KageClimbEngine {
       this.audio.playCoin();
     }
 
+    if (result.collectedSoul) {
+      const cx = this.virtualW / 2 + this.playerJumpTargetX;
+      this.spawnBurst(cx, PLAYER_SCREEN_Y - 10, 14, ['#66d9e8', '#c084fc', '#e3fafc'], 115);
+      this.spawnFloatingText(cx, PLAYER_SCREEN_Y - 24, 'SOUL+1', '#99e9f2');
+      this.audio.playCoin();
+    }
+
     if (result.collectedTimeBonus) {
       const cx = this.virtualW / 2 + this.playerJumpTargetX;
       this.spawnBurst(cx, PLAYER_SCREEN_Y - 12, 16, ['#38d9a9', '#96f2d7', '#ffd43b', '#e6fcf5'], 125);
@@ -559,6 +595,7 @@ export class KageClimbEngine {
         bestCombo: this.state.bestCombo,
         coins: this.state.coins,
         snowflakes: this.state.snowflakes,
+        souls: this.state.souls,
         hitsTaken: this.state.hitsTaken,
         biome: this.state.biome,
         hitSide: null,
@@ -640,6 +677,7 @@ export class KageClimbEngine {
       bestCombo: this.state.bestCombo,
       coins: this.state.coins,
       snowflakes: this.state.snowflakes,
+      souls: this.state.souls,
       hitsTaken: this.state.hitsTaken,
       biome: this.state.biome,
       hitSide: this.state.hitBranchSide,
@@ -683,6 +721,13 @@ export class KageClimbEngine {
     }
 
     this.animTime += dt;
+
+    if (this.activeEmote) {
+      this.activeEmote.remaining -= dt;
+      if (this.activeEmote.remaining <= 0) {
+        this.activeEmote = null;
+      }
+    }
 
     // Gentle ambient wind/petals always drift for live atmospheric world
     const diff = getDifficultyParams(this.state.height);
@@ -878,7 +923,13 @@ export class KageClimbEngine {
       if (seg.snowflake) {
         const snowX = centerX + (seg.snowflake === 'left' ? -PLAYER_OFFSET_X - 4 : PLAYER_OFFSET_X + 4);
         const snowY = segY + SEG_H * 0.52;
-        drawSnowflakePickup(octx, snowX, snowY, this.animTime);
+        drawSeasonalPickup(octx, snowX, snowY, this.animTime, this.seasonalTheme);
+      }
+
+      if (seg.soul) {
+        const soulX = centerX + (seg.soul === 'left' ? -PLAYER_OFFSET_X - 4 : PLAYER_OFFSET_X + 4);
+        const soulY = segY + SEG_H * 0.52;
+        drawSoulPickup(octx, soulX, soulY, this.animTime);
       }
 
       if (seg.timeBonus) {
@@ -956,6 +1007,13 @@ export class KageClimbEngine {
           : this.playerJumpArc > 0.25
             ? 'leap'
             : 'cling';
+    const emoteArg = this.activeEmote
+      ? {
+          id: this.activeEmote.id,
+          progress: 1 - Math.max(0, this.activeEmote.remaining / this.activeEmote.duration),
+        }
+      : null;
+
     drawNinjaSprite(
       octx,
       ninjaX,
@@ -967,8 +1025,13 @@ export class KageClimbEngine {
       pose,
       this.hitFlashTimer > 0,
       this.animTime,
-      this.skinId
+      this.skinId,
+      emoteArg
     );
+
+    if (this.activeEmote && emoteArg) {
+      drawEmoteOverlay(octx, ninjaX, ninjaY - 22, emoteArg.id, emoteArg.progress, this.animTime);
+    }
 
     if (this.state.stunRemaining > 0) {
       drawDizzyStars(octx, ninjaX, ninjaY - 19, this.animTime);
@@ -983,15 +1046,20 @@ export class KageClimbEngine {
     }
     octx.globalAlpha = 1;
 
-    // 9. Foreground ambient petals (replaced by lightweight snowfall during Snow Event)
-    if (this.snowActive) {
-      drawSnowfall(octx, w, h, this.animTime);
-    } else {
+    // 9. Foreground ambient petals / seasonal & soul atmospheres
+    if (this.seasonalTheme !== 'none') {
+      drawSeasonalAtmosphere(octx, w, h, this.animTime, this.seasonalTheme);
+    } else if (this.snowActive) {
+      drawSeasonalAtmosphere(octx, w, h, this.animTime, 'snow');
+    } else if (!this.soulActive) {
       for (let i = 1; i < AMBIENT_PETALS; i += 2) {
         const p = this.ambientPetals[i];
         octx.fillStyle = palette.petal;
         octx.fillRect(Math.round(p.x), Math.round(p.y), p.size, Math.max(1, p.size - 1));
       }
+    }
+    if (this.soulActive) {
+      drawSoulAtmosphere(octx, w, h, this.animTime);
     }
 
     // 10. Floating retro pixel bonus callouts (+5, x2!)
@@ -1047,6 +1115,7 @@ export class KageClimbEngine {
       timeRemainingMs: Math.round(this.state.timeRemaining * 1000),
       coins: this.state.coins,
       snowflakes: this.state.snowflakes,
+      souls: this.state.souls,
       comboCount: this.state.comboCount,
       comboMultiplier: this.state.comboMultiplier,
       comboTimer: this.state.comboTimer,

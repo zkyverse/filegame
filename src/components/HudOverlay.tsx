@@ -109,6 +109,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     <span className="text-[#ffd43b]">{hud.coins} koin</span>
                   </>
                 )}
+                {hud.souls > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-[#66d9e8]">{hud.souls} soul</span>
+                  </>
+                )}
               </div>
             </>
           )}

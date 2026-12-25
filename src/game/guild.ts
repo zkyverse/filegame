@@ -5,6 +5,63 @@ export const GUILD_WAR_MAX_REPS = 3;
 export const GUILD_WAR_WIN_EXP = 120;
 export const GUILD_WAR_LOSS_EXP = 35;
 export const MAX_CHAT_MESSAGES = 100;
+export const ONLINE_THRESHOLD_MS = 180_000;
+
+export interface PresenceEntry {
+  lastSeenAtMs: number;
+  isOnline?: boolean;
+}
+
+export function isPlayerOnline(
+  lastSeenAtMs: number | null | undefined,
+  nowMs: number = Date.now(),
+  explicitOnline?: boolean
+): boolean {
+  if (explicitOnline === false) return false;
+  if (!lastSeenAtMs || !Number.isFinite(lastSeenAtMs) || lastSeenAtMs <= 0) return false;
+  // Tolerate minor device clock skew (friend slightly ahead of viewer clock)
+  if (lastSeenAtMs > nowMs && lastSeenAtMs - nowMs <= 10 * 60_000) return true;
+  const diffMs = nowMs - lastSeenAtMs;
+  if (diffMs < 0) return false;
+  return diffMs < ONLINE_THRESHOLD_MS;
+}
+
+export function formatLastSeen(
+  lastSeenAtMs: number | null | undefined,
+  nowMs: number = Date.now(),
+  explicitOnline?: boolean
+): string {
+  if (!lastSeenAtMs || !Number.isFinite(lastSeenAtMs) || lastSeenAtMs <= 0) {
+    return 'Offline · Belum tercatat';
+  }
+  if (isPlayerOnline(lastSeenAtMs, nowMs, explicitOnline)) return 'Online';
+  const diffMs = Math.max(60_000, nowMs - lastSeenAtMs);
+  const mins = Math.floor(diffMs / 60_000);
+  const dateObj = new Date(lastSeenAtMs);
+  const hh = String(dateObj.getHours()).padStart(2, '0');
+  const mm = String(dateObj.getMinutes()).padStart(2, '0');
+  const timeStr = `${hh}:${mm}`;
+
+  if (mins < 60) return `Terakhir online ${Math.max(1, mins)} mnt lalu (${timeStr})`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `Terakhir online ${hours} jam lalu (${timeStr})`;
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  const dayStr = `${dateObj.getDate()} ${months[dateObj.getMonth()]}`;
+  return `Terakhir online ${dayStr} · ${timeStr}`;
+}
+
+export function countUnreadMessages(
+  messages: ReadonlyArray<{ senderUid: string; createdAtMs: number }>,
+  myUid: string,
+  lastReadMs: number
+): number {
+  let count = 0;
+  for (const m of messages) {
+    if (m.senderUid === myUid) continue;
+    if (m.createdAtMs > lastReadMs) count++;
+  }
+  return count;
+}
 
 export const GUILD_ROLE_LABELS: Record<GuildRole, string> = {
   leader: 'Pemimpin',
@@ -39,13 +96,126 @@ export interface GuildWarScoreSummary {
   winnerSide: 'A' | 'B' | null;
 }
 
+export type GuildTierId = 'pemula' | 'baja' | 'giok' | 'kristal' | 'shogun' | 'legenda';
+
+export interface GuildLevelTier {
+  id: GuildTierId;
+  label: string;
+  rangeLabel: string;
+  icon: string;
+  accentColor: string;
+  gradientCss: string | null;
+  glowColor: string | null;
+  borderColor: string;
+  badgeBg: string;
+  animated?: boolean;
+}
+
+export function getGuildLevelTier(level: number): GuildLevelTier {
+  const lv = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  if (lv >= 20) {
+    return {
+      id: 'legenda',
+      label: 'Legenda',
+      rangeLabel: 'Lv.20+',
+      icon: '♛',
+      accentColor: '#ffd43b',
+      gradientCss: 'linear-gradient(90deg, #c084fc 0%, #ffd43b 50%, #f783ac 100%)',
+      glowColor: 'rgba(218, 119, 242, 0.72)',
+      borderColor: '#da77f2',
+      badgeBg: 'rgba(76, 29, 149, 0.72)',
+      animated: true,
+    };
+  }
+  if (lv >= 18) {
+    return {
+      id: 'shogun',
+      label: 'Shogun',
+      rangeLabel: 'Lv.18–19',
+      icon: '✦',
+      accentColor: '#ffe066',
+      gradientCss: 'linear-gradient(90deg, #ffe066 0%, #f59f00 50%, #fff3bf 100%)',
+      glowColor: 'rgba(255, 212, 59, 0.55)',
+      borderColor: '#ffd43b',
+      badgeBg: 'rgba(115, 65, 8, 0.65)',
+    };
+  }
+  if (lv >= 16) {
+    return {
+      id: 'kristal',
+      label: 'Kristal',
+      rangeLabel: 'Lv.16–17',
+      icon: '◈',
+      accentColor: '#a5d8ff',
+      gradientCss: 'linear-gradient(90deg, #a5d8ff 0%, #e3fafc 50%, #66d9e8 100%)',
+      glowColor: 'rgba(102, 217, 232, 0.48)',
+      borderColor: '#66d9e8',
+      badgeBg: 'rgba(12, 58, 74, 0.65)',
+    };
+  }
+  if (lv >= 14) {
+    return {
+      id: 'giok',
+      label: 'Giok',
+      rangeLabel: 'Lv.14–15',
+      icon: '❖',
+      accentColor: '#63e6be',
+      gradientCss: 'linear-gradient(90deg, #63e6be 0%, #37b24d 60%, #b2f2bb 100%)',
+      glowColor: 'rgba(99, 230, 190, 0.4)',
+      borderColor: '#40c057',
+      badgeBg: 'rgba(12, 54, 34, 0.65)',
+    };
+  }
+  if (lv >= 11) {
+    return {
+      id: 'baja',
+      label: 'Baja',
+      rangeLabel: 'Lv.11–13',
+      icon: '◆',
+      accentColor: '#74c0fc',
+      gradientCss: null,
+      glowColor: 'rgba(116, 192, 252, 0.3)',
+      borderColor: '#4dabf7',
+      badgeBg: 'rgba(20, 42, 74, 0.65)',
+    };
+  }
+  return {
+    id: 'pemula',
+    label: 'Pemula',
+    rangeLabel: 'Lv.1–10',
+    icon: '•',
+    accentColor: '#e0c097',
+    gradientCss: null,
+    glowColor: null,
+    borderColor: '#8d6e63',
+    badgeBg: 'rgba(42, 29, 36, 0.72)',
+  };
+}
+
+export type HelpRequestCurrency = 'coins' | 'souls';
+
+export const HELP_REQUEST_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours per player
+
+export const HELP_REQUEST_LIMITS: Record<
+  HelpRequestCurrency,
+  { label: string; maxAmount: number; donateStep: number; icon: string }
+> = {
+  coins: { label: 'Koin', maxAmount: 100, donateStep: 25, icon: '●' },
+  souls: { label: 'Soul', maxAmount: 5, donateStep: 1, icon: '👻' },
+};
+
 /**
- * Computes required EXP to advance from `level` to `level + 1`.
- * Lv.1->2: 100 EXP, Lv.2->3: 150 EXP, Lv.3->4: 200 EXP, ...
+ * Steeper guild EXP curve matching tier prestige:
+ * Lv.1-10: 100 + (lv-1)*60 | Lv.11-13: 750+ | Lv.14-15: 1500+ | Lv.16-17: 2400+ | Lv.18-19: 3600+ | Lv.20+: 5200+
  */
 export function expRequiredForGuildLevel(level: number): number {
   const safeLv = Math.max(1, Math.floor(level));
-  return 100 + (safeLv - 1) * 50;
+  if (safeLv <= 10) return 100 + (safeLv - 1) * 60;
+  if (safeLv <= 13) return 750 + (safeLv - 11) * 200;
+  if (safeLv <= 15) return 1500 + (safeLv - 14) * 350;
+  if (safeLv <= 17) return 2400 + (safeLv - 16) * 500;
+  if (safeLv <= 19) return 3600 + (safeLv - 18) * 700;
+  return 5200 + (safeLv - 20) * 1000;
 }
 
 export function getGuildLevelInfo(rawTotalExp: number): GuildLevelInfo {
@@ -84,6 +254,77 @@ export function sanitizeGuildTag(raw: string): string {
     .slice(0, 5);
 }
 
+export const GUILD_TAG_LENGTH = 5;
+const GUILD_TAG_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+const GUILD_TAG_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const GUILD_TAG_DIGITS = '0123456789';
+
+/**
+ * Generates a random 5-character alphanumeric guild tag (e.g. K87JH).
+ * Guarantees at least one letter and one digit so it never looks purely numeric.
+ */
+export function generateRandomGuildTag(
+  existingTags?: ReadonlySet<string>,
+  rng: () => number = Math.random
+): string {
+  const taken = existingTags
+    ? new Set(Array.from(existingTags, (t) => t.replace(/^#/, '').toUpperCase()))
+    : null;
+
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const chars: string[] = [];
+    let hasLetter = false;
+    let hasDigit = false;
+    for (let i = 0; i < GUILD_TAG_LENGTH; i++) {
+      const ch = GUILD_TAG_CHARS[Math.floor(rng() * GUILD_TAG_CHARS.length)];
+      if (ch >= 'A' && ch <= 'Z') hasLetter = true;
+      else hasDigit = true;
+      chars.push(ch);
+    }
+    if (!hasLetter) {
+      const idx = Math.floor(rng() * GUILD_TAG_LENGTH);
+      chars[idx] = GUILD_TAG_LETTERS[Math.floor(rng() * GUILD_TAG_LETTERS.length)];
+    }
+    if (!hasDigit) {
+      const idx = Math.floor(rng() * GUILD_TAG_LENGTH);
+      chars[idx] = GUILD_TAG_DIGITS[Math.floor(rng() * GUILD_TAG_DIGITS.length)];
+    }
+    const candidate = chars.join('');
+    if (!taken || !taken.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `${GUILD_TAG_LETTERS[Math.floor(rng() * 26)]}${Date.now().toString(36).toUpperCase().slice(-4)}`.slice(
+    0,
+    GUILD_TAG_LENGTH
+  );
+}
+
+/**
+ * Deterministically converts a legacy guildId into a stable 5-character alphanumeric tag.
+ */
+export function generateDeterministicGuildTag(seedStr: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const rng = () => {
+    h += 0x6d2b79f5;
+    let t = h;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return generateRandomGuildTag(undefined, rng);
+}
+
+export function isValidRandomGuildTag(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const cleaned = raw.trim().replace(/^#/, '').toUpperCase();
+  return /^[A-Z0-9]{5}$/.test(cleaned) && /[A-Z]/.test(cleaned);
+}
+
 /**
  * Formats an auto-assigned sequential guild number into a clean tag like #001, #012, #1000.
  */
@@ -93,7 +334,7 @@ export function formatGuildTag(tagNumber: number): string {
 }
 
 /**
- * Matches a guild against a search query by name or tag (works with or without leading '#' or leading zeros).
+ * Matches a guild against a search query by name or tag (works with or without leading '#').
  */
 export function matchesGuildSearch(
   guild: { name: string; tag: string; tagNumber?: number },
